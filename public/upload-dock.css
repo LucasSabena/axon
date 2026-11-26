@@ -1,0 +1,121 @@
+/* AXON — Dock global de subidas (desktop + mobile) */
+
+:root { --updock-h: 0px; }
+
+#axon-updock {
+  position: fixed; right: 18px; bottom: 18px; z-index: 90; /* debajo de modales (100+) y toasts (300) */
+  width: min(400px, calc(100vw - 32px));
+  display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
+  font-size: 0.84rem;
+}
+
+/* ---------- Pastilla colapsada ---------- */
+.upd-pill {
+  display: flex; align-items: center; gap: 10px;
+  width: 100%; padding: 9px 14px;
+  background: var(--bg-overlay); border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg); box-shadow: var(--shadow-modal);
+  color: var(--text); cursor: pointer; font: inherit; text-align: left;
+}
+.upd-pill-ic { display: grid; place-items: center; color: var(--accent); flex-shrink: 0; }
+.upd-pill-ic .lucide-icon { width: 16px; height: 16px; }
+.upd-pill-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.upd-pill-txt b { font-size: 0.84rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.upd-pill-txt span { font-size: 0.72rem; color: var(--text-dim); font-family: var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.upd-pill-bar { width: 72px; height: 4px; border-radius: 3px; background: var(--bg-hover); overflow: hidden; flex-shrink: 0; }
+.upd-pill-bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .25s; }
+
+#axon-updock.is-done .upd-pill-ic { color: var(--ok); }
+#axon-updock.is-done .upd-pill-bar i { background: var(--ok); }
+#axon-updock.is-err .upd-pill-ic { color: var(--danger); }
+#axon-updock.is-err .upd-pill-bar i { background: var(--danger); }
+
+.upd-spin { animation: upd-spin 1.2s linear infinite; }
+@keyframes upd-spin { to { transform: rotate(360deg); } }
+
+#axon-updock.is-expanded .upd-pill { display: none; }
+
+/* ---------- Panel expandido ---------- */
+.upd-panel {
+  width: 100%;
+  background: var(--bg-overlay); border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg); box-shadow: var(--shadow-modal);
+  overflow: hidden;
+}
+.upd-head { display: flex; align-items: center; gap: 10px; padding: 10px 10px 8px 14px; }
+.upd-head-t { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.upd-head-t b { font-size: 0.88rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#axon-updock.is-done .upd-head-t b { color: var(--ok); }
+#axon-updock.is-err .upd-head-t b { color: var(--danger); }
+.upd-head-t span { font-size: 0.74rem; color: var(--text-dim); font-family: var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.upd-head-actions { display: flex; gap: 2px; flex-shrink: 0; }
+.upd-head-actions .icon-btn { width: 28px; height: 28px; }
+.upd-head-actions .icon-btn .lucide-icon { width: 14px; height: 14px; }
+
+.upd-gbar { height: 4px; margin: 0 14px; border-radius: 3px; background: var(--bg-hover); overflow: hidden; }
+.upd-gbar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .25s; }
+.upd-gbar i.err { background: var(--danger); }
+
+.upd-list { max-height: min(320px, 42vh); overflow-y: auto; padding: 6px 6px; overscroll-behavior: contain; }
+.upd-item {
+  display: grid; grid-template-columns: auto 1fr auto auto; gap: 0 10px; align-items: center;
+  padding: 7px 8px; border-radius: var(--radius-sm);
+}
+.upd-item:hover { background: var(--bg-hover); }
+.upd-item-ic { display: grid; place-items: center; color: var(--text-faint); align-self: start; margin-top: 2px; }
+.upd-item-ic .lucide-icon { width: 15px; height: 15px; }
+.upd-item.is-up .upd-item-ic { color: var(--accent); }
+.upd-item.is-done .upd-item-ic { color: var(--ok); }
+.upd-item.is-err .upd-item-ic { color: var(--danger); }
+.upd-item-m { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.upd-item-n { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-size: 0.82rem; }
+.upd-item-s { color: var(--text-faint); font-family: var(--font-mono); font-size: 0.7rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.upd-item.is-err .upd-item-s { color: var(--danger); }
+.upd-item-bar { height: 3px; border-radius: 3px; background: var(--bg-canvas); overflow: hidden; }
+.upd-item-bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .25s; }
+.upd-item.is-done .upd-item-bar i { background: var(--ok); }
+.upd-item.is-err .upd-item-bar i { background: var(--danger); }
+.upd-item-chip {
+  flex-shrink: 0; padding: 2px 8px; border-radius: 99px;
+  font-size: 0.64rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
+  color: var(--text-dim); background: var(--bg-hover);
+}
+.upd-item-chip[data-cls="up"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 13%, transparent); }
+.upd-item-chip[data-cls="ok"] { color: var(--ok); background: color-mix(in srgb, var(--ok) 13%, transparent); }
+.upd-item-chip[data-cls="err"] { color: var(--danger); background: color-mix(in srgb, var(--danger) 13%, transparent); }
+.upd-item-act { width: 26px; height: 26px; flex-shrink: 0; }
+.upd-item-act .lucide-icon { width: 13px; height: 13px; }
+
+.upd-foot { display: flex; gap: 8px; justify-content: flex-end; padding: 8px 12px 10px; border-top: 1px solid var(--border); }
+.upd-foot .btn-secondary { padding: 5px 12px; font-size: 0.78rem; height: auto; }
+.upd-foot .btn-secondary .lucide-icon { width: 13px; height: 13px; }
+.upd-foot .btn-secondary.hidden + .btn-secondary.hidden { display: none; }
+
+/* Los toasts se corren arriba del dock para no taparlo */
+#toast-container { bottom: calc(18px + var(--updock-h, 0px)); }
+
+/* El panel propio de Biblioteca (movimientos/jobs) vive en la misma esquina:
+   si hay alguno visible, el dock sube para no taparlo. */
+body:has(.lib-dock .lib-uploads:not(.hidden)) #axon-updock { bottom: 370px; }
+
+/* Aviso de versión nueva del service worker: tampoco lo tapamos. */
+body:has(#sw-update-bar) #axon-updock { bottom: 74px; }
+
+/* ---------- Mobile: sheet de ancho completo ---------- */
+@media (max-width: 700px) {
+  #axon-updock {
+    left: 10px; right: 10px; bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    width: auto;
+  }
+  .upd-list { max-height: 38vh; }
+  .upd-item { grid-template-columns: auto 1fr auto; }
+  .upd-item-chip { display: none; }
+  .upd-item-act { width: 34px; height: 34px; } /* blanco táctil más grande */
+  .upd-head-actions .icon-btn { width: 34px; height: 34px; }
+  .upd-foot .btn-secondary { padding: 9px 14px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .upd-spin { animation: none; }
+  .upd-item-bar i, .upd-gbar i, .upd-pill-bar i { transition: none; }
+}

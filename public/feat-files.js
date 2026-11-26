@@ -168,11 +168,6 @@
       <button id="fm-sel-all" class="btn-secondary fm-sel-icon" title="Seleccionar todo (Ctrl+A)" aria-label="Seleccionar todo">${icon('check-check')}</button>
       <button id="fm-sel-clear" class="btn-secondary fm-sel-icon" title="Limpiar selección (Esc)" aria-label="Limpiar selección">${icon('x')}</button>
     </div>
-    <div class="fm-upload-progress hidden" id="fm-upload-progress">
-      <span id="fm-up-label"></span>
-      <div class="fm-up-track"><div class="fm-up-bar" id="fm-up-bar"></div></div>
-      <button id="fm-up-cancel" class="btn-secondary" title="Cancelar la subida">${icon('x')} Cancelar</button>
-    </div>
     <div class="fm-drop-overlay" id="fm-drop-overlay">
       <div class="fm-drop-box">${icon('upload')}<span id="fm-drop-text"></span></div>
     </div>
@@ -3837,23 +3832,16 @@
   el('fm-upload-dir-btn').addEventListener('click', () => el('fm-dir-input').click());
 
   // ---------- Upload (shared by file pickers and drag & drop) ----------
-  let uploadAbort = null;
-  el('fm-up-cancel').addEventListener('click', () => uploadAbort && uploadAbort.abort());
+  // La cola vive en el dock global (AxonUploadDock): las subidas nuevas se
+  // encolan aunque haya otra en curso — nunca se rechazan.
 
   // Leaving mid-upload/mid-copy/dirty-editor kills work — warn once.
   window.addEventListener('beforeunload', (e) => {
-    if (uploadAbort || S.jobs.size || isDirty()) {
+    if (window.AxonUploadDock?.activeCount() || S.jobs.size || isDirty()) {
       e.preventDefault();
       e.returnValue = '';
     }
   });
-
-  function setUploadBar(done, total, label) {
-    const wrap = el('fm-upload-progress');
-    wrap.classList.remove('hidden');
-    el('fm-up-label').textContent = label;
-    el('fm-up-bar').style.width = total ? `${Math.round((done / total) * 100)}%` : '0%';
-  }
 
   async function uploadRequest(url, options = {}) {
     const res = await fetch(url, { credentials: 'same-origin', ...options });
@@ -3956,7 +3944,6 @@
   }
 
   async function uploadFiles(files, destDir) {
-    if (uploadAbort) return toast('Ya hay una subida en curso', 'warn', '', 2500);
     destDir = destDir || S.cwd;
     if (inTrash(destDir)) return toast('La papelera no admite subidas', 'warn', 'Subí los archivos a una carpeta normal.');
     if (volumeAt(destDir)?.readOnly) return toast('Este volumen es de solo lectura', 'warn', 'No se pueden subir archivos aquí.');
@@ -4007,53 +3994,30 @@
 
     const total = todo.length;
     if (!total) return toast('Subida omitida — nada que subir', 'warn', '', 2500);
-    if (uploadAbort) return toast('Ya hay una subida en curso', 'warn', '', 2500);
-    uploadAbort = new AbortController();
-    el('fm-up-cancel').disabled = false;
-    // Progress is tracked in bytes so the bar can show speed + ETA.
-    const totalBytes = todo.reduce((a, p) => a + p.f.size, 0) || 0;
-    let bytesSent = 0;
-    const t0 = Date.now();
-    const fmtEta = (s) => (!Number.isFinite(s) || s < 0 ? '' : s < 90 ? `~${Math.ceil(s)}s` : `~${Math.round(s / 60)}m`);
-    const failed = [];
+    // Encolar en el dock global: si ya había una subida en curso, estos
+    // archivos esperan su turno en cola en vez de rechazarse.
+    const results = await Promise.allSettled(todo.map((p) =>
+      window.AxonUploadDock.enqueue({
+        group: 'Archivos',
+        name: p.finalName,
+        size: p.f.size,
+        run: ({ signal, onProgress }) => uploadFileParts(p, signal, onProgress),
+      })
+    ));
+    const isCancel = (r) => r.status === 'rejected' && (r.reason?.name === 'AbortError' || r.reason?.cancelled);
     const created = [];
     let okCount = 0;
-    const tick = (label) => {
-      const elaps = (Date.now() - t0) / 1000;
-      const spd = elaps > 0.5 ? bytesSent / elaps : 0;
-      setUploadBar(bytesSent, totalBytes || total,
-        `${label || `Subiendo ${okCount + failed.length}/${total}…`}` +
-        `${totalBytes ? ` · ${Math.min(99, Math.round((bytesSent / totalBytes) * 100))}%` : ''}` +
-        `${spd ? ` · ${fmtSize(Math.round(spd))}/s · ${fmtEta((totalBytes - bytesSent) / spd)}` : ''}`);
-    };
-    tick('Subiendo…');
-    // Two files at a time — strictly serial uploads wasted idle bandwidth.
-    let nextUp = 0;
-    const worker = async () => {
-      while (nextUp < todo.length) {
-        if (uploadAbort.signal.aborted) return;
-        const p = todo[nextUp++];
-        try {
-          const done = await uploadFileParts(p, uploadAbort.signal, (fraction) => {
-            bytesSent += fraction * p.f.size - (p._sent || 0);
-            p._sent = fraction * p.f.size;
-            tick(`Subiendo ${Math.min(total, okCount + failed.length + 1)}/${total}: ${p.finalName}`);
-          });
-          okCount++;
-          if (!p.overwritten) created.push(done.path);
-        } catch (err) {
-          if (uploadAbort.signal.aborted) return;
-          failed.push(`${p.rel}: ${err.message || 'Error'}`);
-        }
-        bytesSent += p.f.size - (p._sent || 0);
-        p._sent = p.f.size;
-        tick();
+    const failed = [];
+    results.forEach((r, i) => {
+      const p = todo[i];
+      if (r.status === 'fulfilled') {
+        okCount++;
+        if (!p.overwritten) created.push(r.value.path);
+      } else if (!isCancel(r)) {
+        failed.push(`${p.rel}: ${r.reason?.message || 'Error'}`);
       }
-    };
-    await Promise.all([worker(), worker()]);
-    const aborted = uploadAbort.signal.aborted;
-    uploadAbort = null;
-    el('fm-upload-progress').classList.add('hidden');
+    });
+    const cancelled = results.filter(isCancel).length;
     // Journal only files that didn't overwrite anything — a clobbered file
     // can't be brought back.
     if (created.length) {
@@ -4065,8 +4029,8 @@
       };
       journaled(op);
     }
-    if (aborted) {
-      toast(`Subida cancelada — ${okCount} ok, ${total - okCount - failed.length} pendientes`, 'warn', '', 4000);
+    if (cancelled) {
+      toast(`Subida cancelada — ${okCount} ok${okCount + cancelled < total ? `, ${total - okCount - failed.length} pendientes` : ''}`, 'warn', '', 4000);
     } else if (failed.length) {
       toast(`Error al subir ${failed.length} archivo${failed.length === 1 ? '' : 's'}`, 'error', failed.slice(0, 6).join('\n'));
     }

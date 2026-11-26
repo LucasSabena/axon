@@ -367,7 +367,8 @@
         const i = L.list.findIndex((x) => x.id === viewerId);
         if (i >= 0) {
           vIdx = i;
-          if (viewerVersion !== L.list[i].tk) {
+          if (viewerVersion !== L.list[i].tk && documentViewer?.keepOnChange?.()) { vItemVersion = L.list[i].tk; viewerBar(); syncViewerNavigation(); }
+          else if (viewerVersion !== L.list[i].tk) {
             const media = $('#lv-stage audio, #lv-stage video');
             showItem(media ? { time: media.currentTime, paused: media.paused } : null);
           }
@@ -2160,10 +2161,7 @@
     refreshIcons();
   }
 
-  // ---------- Upload (chunked) ----------
-
-  const upQ = [];
-  let upActive = 0;
+  // ---------- Upload (chunked, encolado en el dock global) ----------
 
   function uploadDest() {
     return L.view.type === 'folder' ? L.view.value : '';
@@ -2194,98 +2192,54 @@
     return panel;
   }
 
+  // Las subidas se encolan en el dock global: si ya hay una subida en curso
+  // (o vienen 40 archivos juntos), esperan su turno en vez de fallar.
   function startUploads(files) {
     if (!files.length) return;
     const dir = uploadDest();
-    const panel = ensureUpPanel();
-    panel.classList.remove('hidden');
-    for (const { f, rel } of files) {
-      const row = document.createElement('div');
-      row.className = 'lib-up';
-      row.innerHTML = `<span class="lib-up-n">${esc(rel || f.name)}</span><span class="lib-up-s">${fmtSize(f.size)}</span><button class="icon-btn lib-up-cancel" title="Cancelar subida">${icon('x')}</button><div class="lib-up-bar"><i></i></div>`;
-      $('#lib-up-list').prepend(row);
-      const job = { f, rel: rel || f.name, dir, row, uid: null, ctrl: null, cancelled: false };
-      row.querySelector('.lib-up-cancel').addEventListener('click', () => cancelUpload(job));
-      upQ.push(job);
-    }
-    refreshIcons();
-    pumpUploads();
+    const proms = files.map(({ f, rel }) =>
+      window.AxonUploadDock.enqueue({
+        group: 'Biblioteca',
+        name: rel || f.name,
+        size: f.size,
+        run: ({ signal, onProgress }) => uploadOne(f, dir, rel || f.name, signal, onProgress),
+      }).catch(() => {})
+    );
+    // Refrescar la vista cuando este lote (y lo que siga en cola) termine.
+    Promise.allSettled(proms).then(() => { if (!window.AxonUploadDock.activeCount()) load(); });
   }
 
-  function cancelUpload(job) {
-    job.cancelled = true;
-    const i = upQ.indexOf(job);
-    if (i >= 0) upQ.splice(i, 1);
-    job.ctrl?.abort();
-    if (job.uid) api(`/api/library/upload/${job.uid}`, { method: 'DELETE' }).catch(() => {});
-    const s = job.row.querySelector('.lib-up-s');
-    if (s) s.textContent = 'Cancelada';
-    job.row.classList.add('err');
-    job.row.querySelector('.lib-up-cancel')?.remove();
-  }
-
-  function pumpUploads() {
-    while (upActive < 2 && upQ.length) {
-      const job = upQ.shift();
-      upActive++;
-      uploadOne(job).finally(() => {
-        upActive--;
-        pumpUploads();
-        if (!upActive && !upQ.length) load();
-      });
-    }
-  }
-
-  async function uploadOne(job) {
-    const { f, dir, row } = job;
-    const bar = row.querySelector('i');
-    const setSt = (txt, cls) => { const s = row.querySelector('.lib-up-s'); if (s) s.textContent = txt; if (cls) row.classList.add(cls); };
+  async function uploadOne(f, dir, rel, signal, onProgress) {
+    let uid = null;
+    let finished = false;
     try {
-      job.ctrl = new AbortController();
-      const init = await api('/api/library/upload/init', { method: 'POST', body: { name: f.name, size: f.size, dir: dir || undefined, rel: job.rel } });
-      job.uid = init.id;
+      const init = await api('/api/library/upload/init', { method: 'POST', body: { name: f.name, size: f.size, dir: dir || undefined, rel } });
+      uid = init.id;
       const cs = init.chunkSize;
       let off = 0;
-      const t0 = Date.now();
       while (off < f.size) {
-        if (job.cancelled) return;
+        signal.throwIfAborted();
         const blob = f.slice(off, Math.min(f.size, off + cs));
         let tries = 0;
         while (true) {
-          const res = await fetch(`/api/library/upload/${init.id}?offset=${off}`, { method: 'PUT', body: blob, credentials: 'same-origin', signal: job.ctrl.signal });
+          const res = await fetch(`/api/library/upload/${uid}?offset=${off}`, { method: 'PUT', body: blob, credentials: 'same-origin', signal });
           const j = await res.json().catch(() => ({}));
           if (res.ok && j.ok) { off = j.received; break; }
           if (res.status === 409 && j.received != null) { off = j.received; break; }
-          if (job.cancelled) return;
+          signal.throwIfAborted();
           if (++tries >= 4) throw new Error(j.error || `HTTP ${res.status}`);
           await new Promise((r) => setTimeout(r, 1000 * tries));
         }
-        const pct = f.size ? off / f.size : 1;
-        bar.style.width = (pct * 100).toFixed(1) + '%';
-        const rate = off / Math.max(1, (Date.now() - t0) / 1000);
-        const left = rate > 0 ? Math.round((f.size - off) / rate) : 0;
-        setSt(`${Math.round(pct * 100)}% · ${fmtSize(rate)}/s${off < f.size ? ` · quedan ~${left < 60 ? `${Math.max(1, left)}s` : `${Math.ceil(left / 60)}min`}` : ''}`);
+        onProgress(f.size ? off / f.size : 1);
       }
-      if (job.cancelled) return;
-      const done = await api(`/api/library/upload/${init.id}/finish`, { method: 'POST' });
-      bar.style.width = '100%';
-      row.querySelector('.lib-up-cancel')?.remove();
-      setSt(`✓ ${prettyPath(dirOf(done.path))}`, 'done');
-    } catch (err) {
-      if (job.cancelled || err.name === 'AbortError') return;
-      row.querySelector('.lib-up-cancel')?.remove();
-      setSt(`Error: ${err.message || err}`, 'err');
-      // Retry just re-queues the file — a fresh init resumes from scratch.
-      const rb = document.createElement('button');
-      rb.className = 'btn-secondary lib-up-retry';
-      rb.textContent = 'Reintentar';
-      rb.addEventListener('click', () => {
-        rb.remove(); job.cancelled = false; job.uid = null; job.ctrl = null;
-        row.classList.remove('err');
-        const s = row.querySelector('.lib-up-s'); if (s) s.textContent = fmtSize(f.size);
-        upQ.push(job); pumpUploads();
-      });
-      row.querySelector('.lib-up-s')?.insertAdjacentElement('afterend', rb);
+      signal.throwIfAborted();
+      const done = await api(`/api/library/upload/${uid}/finish`, { method: 'POST' });
+      finished = true;
+      onProgress(1);
+      return done;
+    } finally {
+      // Cancelada o con error: liberar la sesión parcial en el servidor.
+      if (uid && !finished) api(`/api/library/upload/${uid}`, { method: 'DELETE' }).catch(() => {});
     }
   }
 

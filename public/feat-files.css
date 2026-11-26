@@ -375,28 +375,6 @@ tr.fm-row.fm-selected .fm-name { color: var(--accent); }
 body.fm-marqueeing { user-select: none; cursor: crosshair; }
 body.fm-marqueeing * { cursor: crosshair !important; }
 
-/* ---------- Upload progress ---------- */
-.fm-upload-progress {
-  position: absolute; left: 18px; right: 18px; bottom: 18px; z-index: 24;
-  display: flex; align-items: center; gap: 10px;
-  background: var(--bg-elevated); border: 1px solid var(--border-strong);
-  border-radius: var(--radius-lg); padding: 10px 14px;
-  box-shadow: var(--shadow-modal);
-}
-.fm-upload-progress.hidden { display: none; }
-#fm-up-label { font-size: 0.82rem; color: var(--text-dim); white-space: nowrap; }
-.fm-up-track {
-  flex: 1; height: 6px; border-radius: 3px;
-  background: var(--bg-hover); overflow: hidden;
-}
-.fm-up-bar {
-  height: 100%; width: 0%;
-  background: var(--accent); border-radius: 3px;
-  transition: width 0.15s ease-out;
-}
-#fm-up-cancel { flex-shrink: 0; }
-#fm-up-cancel .lucide-icon { width: 13px; height: 13px; }
-
 /* ---------- Prompt modal (mkdir / rename) ---------- */
 .fm-prompt-modal { z-index: 120; }
 .fm-prompt-label { display: block; }
@@ -527,7 +505,6 @@ img.fm-pv-media {
 
 @media (max-width: 720px) {
   .fm-selbar { left: 10px; right: 10px; transform: none; bottom: 10px; flex-wrap: wrap; }
-  .fm-upload-progress { left: 10px; right: 10px; bottom: 10px; }
   /* Preview becomes a full overlay on small screens */
   .fm-preview {
     position: absolute; inset: 0; z-index: 30;

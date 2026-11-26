@@ -241,8 +241,6 @@ body.fm-resizing { cursor: col-resize; user-select: none; }
 #tab-files .fm-card.fm-focused { outline: none; box-shadow: 0 0 0 1.5px var(--accent); }
 #tab-files .fm-card:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent); }
 #tab-files .fm-pane > .fm-selbar { bottom: 46px; }
-#tab-files .fm-pane > .fm-upload-progress { bottom: 46px; }
-
 /* ---------- Small screens: toggle, history and search on one row, the address bar gets its own ---------- */
 @media (max-width: 768px) {
   #tab-files .fm-pane > .fm-top { padding: 8px 10px 0; }
