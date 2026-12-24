@@ -38,6 +38,8 @@ test('account API is uncached, GET cannot mutate, invalid labels and unconnected
     expect((await post('/api/agent-accounts/codex/activate', { id })).status).toBe(409);
     expect((await post('/api/agent-accounts/codex/rename', { id, label: 'Trabajo' })).status).toBe(200);
     expect((await post('/api/agent-accounts/codex/login', { id: '../../escape' })).status).toBe(404);
+    expect((await post('/api/agent-accounts/claude/cancel-login', { id: 'current', attempt: '0:0' })).status).toBe(409);
+    expect((await post('/api/agent-accounts/claude/cancel-login', { id: 'current', attempt: '0:0', pid: 123 })).status).toBe(400);
     expect((await app.request('/api/agent-accounts/unknown', { headers })).status).toBe(404);
   } finally { await rm(home, { recursive: true, force: true }); }
 });

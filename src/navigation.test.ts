@@ -29,6 +29,18 @@ describe('Axon navigation contract', () => {
     expect(readRoute('/biblioteca/?type=col&value=Campa%C3%B1a')?.params.value).toBe('Campaña');
     expect(readRoute('/api/files')).toBeNull();
   });
+  test('legacy Bots and MausBot routes land in IA → Bots',async()=>{
+    const app=new Hono(); registerNavigationRoutes(app);
+    for(const [old,bot] of [['/bots','openbot'],['/mausbot','mausbot']]){
+      const r=await app.request(old);
+      expect(r.status).toBe(302);
+      expect(r.headers.get('location')).toBe(`/agentes?div=bots&bot=${bot}`);
+      const route=readRoute(old+'?tab=doctor');
+      expect(route?.section).toBe('agents');
+      expect(route?.params).toEqual({tab:'doctor',div:'bots',bot});
+      expect(readRoute(route!.url)?.params.bot).toBe(bot);
+    }
+  });
   test('corrupt or wrong-shaped persisted state does not break navigation',()=>{
     for(const input of ['broken','null','[]','5'])expect(readStored(input)).toEqual({});
     expect(readStored('{"files":{"url":"/archivos"}}')).toEqual({files:{url:'/archivos'}});

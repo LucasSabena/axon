@@ -11,10 +11,11 @@ export async function usageWorker(home: string, agent: string, refresh = false, 
   if (!sources) sources = Promise.all([
     readFile(new URL('../scripts/agent-usage.py', import.meta.url), 'utf8'),
     readFile(new URL('../scripts/agent-accounts.py', import.meta.url), 'utf8'),
+    readFile(new URL('../scripts/vibe-credential.py', import.meta.url), 'utf8'),
   ]).catch((e) => { sources = undefined; throw e; });
-  const [code, accountsSource] = await sources;
+  const [code, accountsSource, vibeSource] = await sources;
   const child = hostSpawnInteractive(`${quote(PYTHON)} -c ${quote(code)}`, { user: 'user' });
-  (child.stdin as Bun.FileSink).write(JSON.stringify({ ...extra, home, agent, refresh, accountsSource }));
+  (child.stdin as Bun.FileSink).write(JSON.stringify({ ...extra, home, agent, refresh, accountsSource, ...(agent === 'vibe' ? { vibeSource } : {}) }));
   (child.stdin as Bun.FileSink).end();
   const timeout = setTimeout(() => killHostProc(child), 30_000);
   try {
@@ -29,7 +30,7 @@ export async function usageWorker(home: string, agent: string, refresh = false, 
 export function registerAgentUsage(app: Hono, home: () => Promise<string>, run = usageWorker) {
   protect(app, '/api/agent-usage');
   const read = async (c: any, refresh: boolean) => {
-    if (!['codex', 'claude', 'opencode', 'openchamber', 'devin'].includes(c.req.param('agent'))) return c.json({ ok: false, error: 'Agente sin lector de cuotas' }, 404);
+    if (!['codex', 'claude', 'opencode', 'openchamber', 'devin', 'antigravity', 'vibe'].includes(c.req.param('agent'))) return c.json({ ok: false, error: 'Agente sin lector de cuotas' }, 404);
     try {
       const result = await run(await home(), c.req.param('agent'), refresh);
       return c.json(result, result.ok ? 200 : result.status || 503);

@@ -120,5 +120,11 @@ class Quotas(unittest.TestCase):
         self.collector.connect({'agent': 'devin', 'action': 'disconnect', 'id': result['accounts'][0]['id']})
         self.assertNotIn('private-session', p.read_text())
 
+    def test_vibe_budget_and_plan(self):
+        n = usage.normalize_vibe({'budget': {'vibe_budget': {'usage_percentage': 40, 'initial_budget': 1, 'reset_at': '2026-12-01T00:00:00Z', 'payg_enabled': True}},
+                                  'subscription': {'plan_name': 'Pro'}}, self.now)
+        self.assertEqual((n['plan'], n['windows'][0]['remainingPercent'], n['extraUsageEnabled']), ('Pro', 60, True))
+        self.assertTrue(usage.normalize_vibe({'subscription': {'plan_name': 'API'}}, self.now)['notes'])
+        self.assertEqual(self.collector.vibe(), [])  # sin lector de credenciales no hay fila
 
 if __name__ == '__main__': unittest.main()

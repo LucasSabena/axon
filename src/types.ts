@@ -183,6 +183,7 @@ export interface ProgramAuth {
   login?: ProgramStep[];   // job-runnable flow (device code prints URL in the log)
   logout?: ProgramStep[];
   loginHint?: string;      // manual instructions when login can't be automated
+  loginTerminal?: string;  // static TUI login command run in AXON's terminal (needs a TTY)
 }
 
 export interface ProgramDef {
@@ -192,6 +193,9 @@ export interface ProgramDef {
   desc?: string;
   channel: 'apt' | 'snap' | 'pnpm' | 'bun' | 'uv' | 'pipx' | 'cargo' | 'script';
   npmPkg?: string; // npm package name — enables `npm view` latest-version check
+  // Vendored installer for channel 'script' (e.g. vendor curl|bash scripts).
+  // Static registry value only — never taken from user input or provider config.
+  installScript?: string;
   detect: { cmd: string; user: 'root' | 'user' }[];
   version?: { cmd: string; user: 'root' | 'user' };
   updatesCheck?: { cmd: string; user: 'root' | 'user' };
@@ -203,6 +207,7 @@ export interface ProgramView {
   metadataPending?: boolean;
   installable?: boolean;
   packageName?: string;
+  installScript?: string;
   id: string;
   name: string;
   icon: string;
@@ -259,6 +264,8 @@ export interface AppConfig {
     totpSecret?: string;
     // SHA-256 hashes de los códigos de recuperación de un solo uso (2FA).
     totpRecovery?: string[];
+    // Llaves de acceso (WebAuthn): celular, Windows Hello, Touch ID, Bitwarden…
+    passkeys?: import('./passkeys').StoredPasskey[];
   };
   domains: DomainMapping[];
   // Domains the user deliberately deleted — import never brings them back.

@@ -72,6 +72,14 @@ export function registerAgentAccounts(app: Hono, home: () => Promise<string>, ch
       return run(c, { action, agent: c.req.param('agent'), id: b.id, label: b.label, mode: b.mode });
     });
   }
+  app.post('/api/agent-accounts/claude/cancel-login', async c => {
+    const b = await readBody(c); only(b, ['id', 'attempt']);
+    return run(c, { action: 'cancel-login', agent: 'claude', id: b.id, attempt: b.attempt });
+  });
+  app.post('/api/agent-accounts/antigravity/code', async c => {
+    const b = await readBody(c); only(b, ['id', 'code']);
+    return run(c, { action: 'login-code', agent: 'antigravity', id: b.id, code: b.code });
+  });
   app.post('/api/agent-accounts/:agent/login', async c => {
     const agent = c.req.param('agent'), body = await readBody(c); only(body, ['id']);
     try {
@@ -85,7 +93,17 @@ export function registerAgentAccounts(app: Hono, home: () => Promise<string>, ch
       if (!installed.ok) return c.json(installed, installed.status || 400);
       const command = `${quote(accountHome + '/.local/bin/axon-agent')} login ${quote(agent)} ${quote(profile.id)}`;
       // Claude can require pasted input, so use the real interactive terminal.
-      if (agent === 'claude') return c.json({ ok: true, terminalCommand: command, label: `Claude · ${profile.label}` });
+      if (agent === 'claude' || agent === 'copilot') {
+        const name = agent === 'claude' ? 'Claude' : 'GitHub Copilot';
+        return c.json({ ok: true, terminalCommand: command, label: `${name} · ${profile.label}` });
+      }
+      // Antigravity corre como job: el link sale por el panel ("Abrir
+      // autorización") y el código entra por el panel. La terminal nunca ve
+      // el URL — ningún autolink envuelto puede abrirlo roto (Bad Request).
+      if (agent === 'antigravity') {
+        const job = runJob(`Antigravity · Conectar ${profile.label}`, [{ label: 'Esperando autorización de Google', cmd: command, user: 'user' }], { transient: true });
+        return c.json({ ok: true, job });
+      }
       const job = runJob(`Codex · Conectar ${profile.label}`, [{ label: 'Iniciar sesión con ChatGPT', cmd: command, user: 'user' }], { transient: true });
       return c.json({ ok: true, job });
     } catch { return c.json({ ok: false, error: 'No se pudo iniciar el login' }, 503); }

@@ -33,8 +33,10 @@
   move('settings-notify-url', 'notifications');
   panes.notifications.insertAdjacentHTML('beforeend','<label>Proveedor del webhook<select id="settings-notify-provider"><option value="auto">Detectar por dominio</option><option value="ntfy">ntfy</option><option value="gotify">Gotify</option><option value="discord">Discord</option></select><small class="settings-help">Para Gotify en un dominio propio, elegí Gotify. Usá la URL completa de envío, incluyendo la autenticación que requiere tu servidor.</small></label>');
   ['settings-protected-pids', 'settings-protected-ports'].forEach(id => move(id, 'security'));
-  const powers = [...form.querySelectorAll('.settings-power')];
+  const passkeys = form.querySelector('#passkey-settings');
+  const powers = [...form.querySelectorAll('.settings-power')].filter(row => !passkeys?.contains(row));
   if (powers[0]) panes.security.append(powers[0]);
+  if (passkeys) panes.security.append(passkeys);
   // Injected here (not in index.html) so the powers[] indexes above don't shift.
   panes.security.insertAdjacentHTML('beforeend',
     `<div class="settings-power"><span class="settings-power-label">Contraseña del panel — la cuenta es local, sin recuperación</span><button type="button" id="password-change-btn" class="btn-secondary">${icon('key-round')} Cambiar</button></div>

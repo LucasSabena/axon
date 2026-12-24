@@ -149,7 +149,12 @@ async function _checkWebCodecsH264DecodeSupport() {
 
     return true;
 }
-supportsWebCodecsH264Decode = await _checkWebCodecsH264DecodeSupport();
+// AXON patch: upstream uses a top-level await here. On phones whose H.264
+// decoder never answers, that blocks the whole module graph and the viewer
+// loads forever. Probe in the background; the live binding enables H.264 later.
+_checkWebCodecsH264DecodeSupport()
+    .then((supported) => { supportsWebCodecsH264Decode = supported; })
+    .catch((exc) => { Log.Warn("H.264 decode test failed: " + exc); });
 
 /*
  * The functions for detection of platforms and browsers below are exported

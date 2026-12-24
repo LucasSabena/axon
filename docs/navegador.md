@@ -33,6 +33,18 @@ Los dos MCP arrancan con el shim `/home/binary/.local/share/pnpm/bin/playwright-
 
 Antes del 2026-10-24 era el contenedor `jlesage/chromium`. Su perfil queda como respaldo en `~/server-stack/chromium/config`.
 
+### noVNC parcheado
+
+`navegador/web` tiene una copia propia de noVNC 1.6.0 (`app`, `core`, `vendor`), no enlaces a `/usr/share/novnc`. El original espera con un `await` de nivel superior en `core/util/browser.js` a que termine una prueba de decodificación H.264; en celulares donde ese decodificador nunca responde, el visor quedaba cargando para siempre. La copia hace la prueba en segundo plano. `public/vendor/novnc` (pestaña Escritorio) lleva el mismo parche. **Si se actualiza noVNC en cualquiera de los dos lados, hay que volver a aplicarlo.** Todos los cambios de la copia del host están en `navegador/novnc-axon.patch` (`patch -p1` sobre `navegador/web`); el botón de teclado está en `web/index.html`. Prueba: `bun run scripts/navegador-mobile-qa.ts`.
+
+### Táctil (sólo este visor, no Escritorio)
+
+- **Tocar**: clic. **Dos toques**: doble clic.
+- **Arrastrar un dedo**: desplaza la página, con inercia. Con zoom, primero mueve la vista y lo que sobra desplaza la página.
+- **Pellizcar**: zoom local de la vista (hasta 6×); no cambia el zoom de la página remota.
+- **Mantener apretado**: clic derecho. **Mantener apretado y arrastrar**: selecciona texto o mueve cosas.
+- **Botón redondo de teclado**: abre y cierra el teclado del celular.
+
 ## API (`src/server-browser.ts`)
 
 - `GET /api/browser/status`: si responde cada visor noVNC (`available`, `agentsAvailable`).

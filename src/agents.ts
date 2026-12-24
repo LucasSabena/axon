@@ -154,11 +154,23 @@ const AGENTS: AgentDef[] = [
     configFile: () => `${H()}/.gemini/settings.json`,
   },
   {
-    id: 'antigravity', name: 'Antigravity', icon: 'rocket', bin: 'agy',
-    configRoot: () => `${H()}/.gemini/config`,
+    id: 'antigravity', name: 'Antigravity', icon: 'rocket', brandIcon: '/icons/antigravity.svg', programId: 'antigravity',
+    bin: 'agy', configRoot: () => `${H()}/.gemini/config`,
+    skillsDirs: [{ path: () => `${H()}/.gemini/antigravity/skills`, scope: 'user', toggle: 'rename' }],
     mcp: { paths: () => [`${H()}/.gemini/config/mcp_config.json`], format: 'serverurl' },
     plugins: 'antigravity',
     configFile: () => `${H()}/.gemini/config/config.json`,
+    notes: ['CLI `agy` — la cuenta es la de Google (Free, AI Pro o Ultra) y comparte login con la app y la IDE. El binario se actualiza solo (`agy update`).'],
+  },
+  {
+    id: 'vibe', name: 'Mistral Vibe', icon: 'wind', brandIcon: '/icons/mistral.svg', programId: 'vibe',
+    bin: 'vibe', configRoot: () => `${H()}/.vibe`,
+    skillsDirs: [{ path: () => `${H()}/.vibe/skills`, scope: 'user', toggle: 'rename' }],
+    // Vibe usa [[mcp_servers]] (array de tablas), no [mcp_servers.<id>] como
+    // Codex: el editor TOML de AXON lo rompería, así que los MCP se ven en Config.
+    plugins: 'none',
+    configFile: () => `${H()}/.vibe/config.toml`,
+    notes: ['CLI `vibe` de Mistral (se instala con `uv tool install mistral-vibe`). La sesión es la de Mistral AI Studio y queda en ~/.vibe/.env; T3 Code usa la misma.'],
   },
   {
     id: 'openchamber', name: 'OpenChamber', icon: 'brain', programId: 'openchamber',
@@ -1395,7 +1407,7 @@ async function agentAuth(def: AgentDef): Promise<AgentSummary['auth']> {
   return {
     loggedIn: a.ok && a.stdout.trim().length > 0,
     account: a.ok ? a.stdout.trim().split('\n')[0] || undefined : undefined,
-    canLogin: !!prog.auth.login,
+    canLogin: !!(prog.auth.login || prog.auth.loginTerminal),
     canLogout: !!prog.auth.logout,
     loginHint: prog.auth.loginHint,
   };
@@ -1923,6 +1935,15 @@ export function invalidateAgentsCache(): void {
 // A GUI app with no CLI bin still counts as installed when it ships a
 // .desktop entry (Cursor, Claude Desktop, Zed…). Checks the standard
 // applications dirs on the host.
+async function hasAgentBinary(def: AgentDef): Promise<boolean> {
+  if (!def.bin) return false;
+  // VS Code installs a shim named copilot even without a working CLI.
+  const command = def.id === 'copilot'
+    ? 'COPILOT_AUTO_UPDATE=false copilot --version 2>/dev/null | grep -qi "^GitHub Copilot CLI"'
+    : `command -v ${def.bin}`;
+  return (await hostExec(command, { user: 'user', timeoutMs: 10_000 })).ok;
+}
+
 async function hasDesktopEntry(def: AgentDef): Promise<boolean> {
   if (!def.desktopNames?.length) return false;
   const perName = def.desktopNames
@@ -1966,7 +1987,7 @@ async function computeAgentList(): Promise<AgentSummary[]> {
   const progP = Promise.resolve(peekPrograms());
   const scannedP = Promise.all(
     allDefs().map(async (def) => {
-      const hasBin = def.bin ? (await hostExec(`command -v ${def.bin}`, { user: 'user', timeoutMs: 10_000 })).ok : false;
+      const hasBin = await hasAgentBinary(def);
       const hasDesktop = hasBin ? false : await hasDesktopEntry(def);
       const hasConfig = await hostExists(def.configRoot());
       const installed = def.shared ? hasConfig : hasBin || hasDesktop || hasConfig;
@@ -2009,7 +2030,7 @@ export function agentDetail(id: string): Promise<AgentDetail | null> {
 async function computeAgentDetail(id: string): Promise<AgentDetail | null> {
   const def = agentById(id);
   if (!def) return null;
-  const hasBin = def.bin ? (await hostExec(`command -v ${def.bin}`, { user: 'user', timeoutMs: 10_000 })).ok : false;
+  const hasBin = await hasAgentBinary(def);
   const hasDesktop = hasBin ? false : await hasDesktopEntry(def);
   const hasConfig = await hostExists(def.configRoot());
   const installed = def.shared ? hasConfig : hasBin || hasDesktop || hasConfig;
@@ -2907,7 +2928,7 @@ export async function mcpMatrix(): Promise<{ agents: { id: string; name: string;
   const defs = allDefs().filter((d) => d.mcp && !d.shared);
   const scans = await Promise.all(
     defs.map(async (def) => {
-      const hasBin = def.bin ? (await hostExec(`command -v ${def.bin}`, { user: 'user', timeoutMs: 10_000 })).ok : false;
+      const hasBin = await hasAgentBinary(def);
       const hasConfig = await hostExists(def.configRoot());
       return hasBin || hasConfig ? { def, items: await scanMcps(def) } : null;
     })
@@ -3107,7 +3128,7 @@ export function registerAgentRoutes(app: Hono): void {
   registerAgentContext(app,H,()=>allDefs().flatMap(d=>{const label=(d.id+' '+d.name).toLowerCase(),agent=['codex','claude','gemini'].find(a=>label.includes(a));return agent?[{agent,root:d.configRoot()}]:[];}));
   registerAgentArchives(app, {
     home:H, agents:()=>allDefs().map(def=>({id:def.id,name:def.name,root:def.configRoot(),shared:def.shared})),
-    installed:async id=>{const def=agentById(id)!;return !!def.bin && (await hostExec(`command -v ${def.bin}`,{user:'user',timeoutMs:5000})).ok || await hasDesktopEntry(def);},
+    installed:async id=>{const def=agentById(id)!;return await hasAgentBinary(def) || await hasDesktopEntry(def);},
     changed:invalidateAgentsCache,
   });
   const changes: Record<string, string> = { settings: 'Configuración editada', toggle: 'Integración actualizada', delete: 'Integración eliminada', 'add-skill': 'Skill agregada', 'add-mcp': 'MCP agregado', 'restore-backup': 'Respaldo restaurado' };
@@ -3175,7 +3196,7 @@ export function registerAgentRoutes(app: Hono): void {
     const matches = await searchCache.get(q, async () => {
       const results: { agent: string; agentName: string; kind: string; key: string; name: string; enabled: boolean }[] = [];
       await Promise.all(allDefs().map(async (def) => {
-        const hasBin = def.bin ? (await hostExec(`command -v ${def.bin}`, { user: 'user', timeoutMs: 10_000 })).ok : false;
+        const hasBin = await hasAgentBinary(def);
         const hasConfig = await hostExists(def.configRoot());
         if (!hasBin && !hasConfig && !def.shared) return;
         const [skills, mcps, plugins] = await Promise.all([scanSkills(def), scanMcps(def), scanPlugins(def)]);

@@ -1,7 +1,7 @@
 import type { Hono } from 'hono';
 import { body, only, protect } from './storage/http';
 import { MaintenanceError } from './storage/types';
-import { CONTAINER, DIR, VOLUME, asRoot, homeDir, jobRunning, q, runWithStdin, safeJson, sh, sleep, startJob, waitReady, withHeavy } from './openbot-shared';
+import { BOT_USER, DATA, DIR, asRoot, homeDir, jobRunning, q, runWithStdin, safeJson, sh, sleep, startJob, svc, waitReady, withHeavy } from './openbot-shared';
 
 /* Cuentas web: el navegador que usan los agentes de OpenBot guarda sus sesiones en una partición
  * persistente (Partitions/openbot-browser, base de cookies de Chromium dentro del volumen de datos).
@@ -198,7 +198,7 @@ export function catalog(accounts: Account[]) {
   return SERVICES.map((s) => ({ id: s.id, name: s.name, login: s.login, connected: have.has(s.id) }));
 }
 
-const COPY_COOKIES = (dest: string) => `docker cp ${CONTAINER}:/data/${COOKIE_DB} ${dest}/Cookies >/dev/null 2>&1 && docker cp ${CONTAINER}:/data/${COOKIE_DB}-wal ${dest}/Cookies-wal >/dev/null 2>&1; test -s ${dest}/Cookies`;
+const COPY_COOKIES = (dest: string) => `sudo -n cat ${DATA}/${COOKIE_DB} > ${dest}/Cookies 2>/dev/null && { sudo -n cat ${DATA}/${COOKIE_DB}-wal > ${dest}/Cookies-wal 2>/dev/null; true; }; test -s ${dest}/Cookies`;
 
 export async function readAccounts() {
   const r = await sh(`T=$(mktemp -d); trap 'rm -rf "$T"' EXIT; ${COPY_COOKIES('"$T"')} || { echo '{"ok":false}'; exit 0; }; echo ${b64(LIST_PY)} | base64 -d | python3 - "$T/Cookies"`, 40_000);
@@ -206,7 +206,7 @@ export async function readAccounts() {
   if (!data?.ok) throw new MaintenanceError('No se pudo leer la base de cookies del navegador de OpenBot', 503);
   const accounts = buildAccounts(data.hosts, data.now);
   // Pestañas abiertas por agente (para saber en qué sitios está trabajando cada uno).
-  const tabsRaw = await sh(`docker exec ${CONTAINER} cat /data/.config/OpenBot/openbot-browser-state-v1.json 2>/dev/null`, 15_000);
+  const tabsRaw = await sh(`sudo -n cat ${DATA}/.config/OpenBot/openbot-browser-state-v1.json 2>/dev/null`, 15_000);
   const state = safeJson<{ tabs?: { url?: string; ownerAgentId?: string }[] }>(tabsRaw.stdout);
   const tabs = (state?.tabs || []).map((t) => { try { const u = new URL(String(t.url)); return { host: u.hostname, path: u.pathname.slice(0, 60), agent: t.ownerAgentId || null }; } catch { return null; } }).filter(Boolean).slice(0, 40);
   return { accounts, catalog: catalog(accounts), tabs, totalCookies: data.hosts.reduce((n, h) => n + h.count, 0) };
@@ -223,20 +223,18 @@ export async function editCookieDb(label: string, script: string, payload: unkno
     const home = await homeDir();
     const backupDir = `${home}/openbot-server/state/cookie-backups`;
     const backup = `Cookies.${stampNow()}`;
-    const stop = await sh(`set -e; cd ${DIR}; mkdir -p state/cookie-backups; chmod 700 state/cookie-backups; touch state/manual-stop; docker stop -t 60 ${CONTAINER} >/dev/null`, 110_000);
-    const start = () => sh(`cd ${DIR}; rm -f state/manual-stop; docker start ${CONTAINER} >/dev/null 2>&1`, 40_000);
+    const stop = await sh(`set -e; cd ${DIR}; mkdir -p state/cookie-backups; chmod 700 state/cookie-backups; touch state/manual-stop; ${svc('stop')} >/dev/null`, 110_000);
+    const start = () => sh(`cd ${DIR}; rm -f state/manual-stop; ${svc('start')} >/dev/null 2>&1`, 40_000);
     if (!stop.ok) { await start(); throw new MaintenanceError('No se pudo detener OpenBot para editar las cookies', 503); }
     let failure: string | null = null; let output: Record<string, unknown> = {};
     try {
-      const vol = (await sh(`docker volume inspect ${VOLUME} --format '{{.Mountpoint}}'`, 20_000)).stdout.trim();
-      if (!vol.endsWith(`/${VOLUME}/_data`) || !/^\/[\w./-]+\/_data$/.test(vol)) throw new Error('No se encontró el volumen de datos');
-      const dbPath = `${vol}/${COOKIE_DB}`;
+      const dbPath = `${DATA}/${COOKIE_DB}`;
       const bak = await asRoot(`set -e; test -f ${q(dbPath)}; U=$(stat -c %u ${q(home)}); G=$(stat -c %g ${q(home)}); install -m 600 -o $U -g $G ${q(dbPath)} ${q(`${backupDir}/${backup}`)}; ls -1t ${q(backupDir)} | tail -n +11 | while read f; do rm -f ${q(backupDir)}/"$f"; done`, 40_000);
       if (!bak.ok) throw new Error('No se pudo hacer el respaldo de las cookies');
-      const run = await runWithStdin(`S=$(mktemp); echo ${b64(script)} | base64 -d > "$S"; python3 "$S" ${q(dbPath)}; rc=$?; rm -f "$S"; exit $rc`, JSON.stringify(payload), 'root', 60_000);
+      const run = await runWithStdin(`S=$(mktemp); echo ${b64(script)} | base64 -d > "$S"; python3 "$S" ${q(dbPath)}; rc=$?; chown ${BOT_USER}:${BOT_USER} ${q(dbPath)}* 2>/dev/null; rm -f "$S"; exit $rc`, JSON.stringify(payload), 'root', 60_000);
       output = safeJson<Record<string, unknown>>(run.stdout.trim().split('\n').pop() || '') || {};
       if (!run.ok || output.ok !== true) {
-        await asRoot(`install -m 600 -o 1000 -g 1000 ${q(`${backupDir}/${backup}`)} ${q(dbPath)}`, 30_000);
+        await asRoot(`install -m 600 -o ${BOT_USER} -g ${BOT_USER} ${q(`${backupDir}/${backup}`)} ${q(dbPath)}`, 30_000);
         throw new Error('La edición falló; se restauró el respaldo');
       }
     } catch (e) { failure = e instanceof Error ? e.message : 'Error desconocido'; }

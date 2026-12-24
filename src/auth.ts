@@ -1,6 +1,11 @@
 import type { Context, MiddlewareHandler } from 'hono';
+import { SESSION_TTL_S } from './session-ttl';
+export { SESSION_TTL_S, SESSION_TTL_MS } from './session-ttl';
 
 const COOKIE_NAME = 'axon_session';
+// Sliding sessions: each token lives 180 days and is re-signed (same jti, so
+// revocation keeps working) at most once a day while the browser keeps using it.
+const RENEW_AFTER_S = 60 * 60 * 24;
 const SESSION_SECRET = process.env.SESSION_SECRET;
 
 if (!SESSION_SECRET) {
@@ -114,8 +119,18 @@ function timingSafeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-export async function createSession(username: string): Promise<string> {
-  return sign({ username, exp: Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 7, jti: crypto.randomUUID() });
+export async function createSession(username: string, jti: string = crypto.randomUUID()): Promise<string> {
+  return sign({ username, exp: Math.floor(Date.now() / 1000) + SESSION_TTL_S, jti });
+}
+
+/** Re-sign an active session for another full TTL. Returns the renewed payload, or the original when it is fresh. */
+export async function renewSession(c: Context, payload: SessionPayload): Promise<SessionPayload> {
+  if (!payload.jti) return payload; // legacy tokens keep their hash-derived identity until they expire
+  const now = Math.floor(Date.now() / 1000);
+  if (payload.exp - now > SESSION_TTL_S - RENEW_AFTER_S) return payload;
+  const renewed = { username: payload.username, exp: now + SESSION_TTL_S, jti: payload.jti };
+  setSessionCookie(c, await sign(renewed));
+  return renewed;
 }
 
 // For the raw WS upgrade path (outside Hono middleware).
@@ -149,7 +164,7 @@ export function setSessionCookie(c: Context, token: string): void {
   const secure = isHttps ? '; Secure' : '';
   c.header(
     'set-cookie',
-    `${COOKIE_NAME}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${60 * 60 * 24 * 7}${secure}`
+    `${COOKIE_NAME}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_TTL_S}${secure}`
   );
 }
 
@@ -193,7 +208,7 @@ export const requireAuth: MiddlewareHandler = async (c, next) => {
   const sid = legacySessionId(cookie, session);
   if (sid) {
     if (revokedCheck?.(sid)) return c.json({ error: 'Sesión revocada' }, 401);
-    touchHook?.(sid, c, session);
+    touchHook?.(sid, c, await renewSession(c, session));
   }
   c.set('user', session.username);
   await next();

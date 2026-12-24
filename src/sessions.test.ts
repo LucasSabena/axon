@@ -42,3 +42,19 @@ test('verified legacy sessions enter the registry and revoke-others denies every
   `);
   expect(r).toEqual({legacy:true,closed:1,otherDenied:true,legacySurvives:true});
 });
+
+test('sessions last 180 days and slide forward with the same id while used', async () => {
+  const r = await fixture(`
+    a.setSessionHooks({isRevoked:s.isRevoked,touch:(id,c,p)=>s.touchSession(id,{username:p.username,expiresAt:p.exp*1000,ua:'',ip:'192.0.2.1'})});
+    const realNow=Date.now; const fresh=await a.createSession('admin'); await s.recordSession(fresh,'admin','Chrome','192.0.2.1');
+    const app=new Hono();app.use('/api/*',a.requireAuth);app.get('/api/x',c=>c.text('ok'));
+    const freshRes=await app.request('/api/x',{headers:{cookie:'axon_session='+fresh}});
+    Date.now=()=>realNow()+30*86400000;
+    const later=await app.request('/api/x',{headers:{cookie:'axon_session='+fresh}});
+    const cookie=later.headers.get('set-cookie')||''; const renewed=cookie.match(/axon_session=([^;]+)/)[1];
+    const p=await a.verifySessionToken(renewed);
+    await s.revokeSession(renewed); const revokedOld=await a.verifySessionToken(fresh);
+    console.log(JSON.stringify({freshCookie:freshRes.headers.has('set-cookie'),maxAge:/Max-Age=15552000/.test(cookie),days:Math.round((p.exp*1000-Date.now())/86400000),sameId:s.sessionIdForToken(renewed)===s.sessionIdForToken(fresh),revokedOld:revokedOld===null,listed:s.listSessions().issued.length}));
+  `);
+  expect(r).toEqual({freshCookie:false,maxAge:true,days:180,sameId:true,revokedOld:true,listed:1});
+});

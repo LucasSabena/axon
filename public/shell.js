@@ -2,7 +2,7 @@
 (() => {
   const nav = document.querySelector('.sidebar-nav');
   const groups = [
-    ['Trabajo', ['projects','files','agents']],
+    ['Trabajo', ['projects','files','agents','temp']],
     ['Servidor', ['docker','ports','compose','domains','storage','backups']],
     ['Salud', ['ops','metrics','logs','audit']],
     ['Herramientas', ['terminal','navegador','desktop','scripts','access']],
@@ -35,7 +35,7 @@
   // A fixed configuration entry remains discoverable even in a scrolled sidebar.
   settings.querySelector('.nav-label').textContent='Configuración';
   document.querySelector('.sidebar-footer').prepend(settings);
-  document.querySelectorAll('.nav-item[data-tab="agents"] .nav-label').forEach(n=>n.textContent='Agentes');
+  document.querySelectorAll('.nav-item[data-tab="agents"] .nav-label').forEach(n=>n.textContent='IA');
   const theme = document.querySelector('#theme-toggle');
   function syncTheme() {
     const dark = AxonThemes.current().effective==='dark';

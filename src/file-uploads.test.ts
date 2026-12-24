@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { Hono } from 'hono';
-import { mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { registerFilesRoutes } from './files';
+import { createSlots } from './file-uploads';
 
 let app: Hono;
 let dir: string;
@@ -158,4 +159,106 @@ test('rechecks symlink destinations at completion', async () => {
   await chunk(u.id, 0, 'abc');
   await symlink('/etc/hostname', dir + '/video.mp4');
   expect((await finish(u.id)).status).toBe(403);
+});
+
+type Entry = { path: string; data: string | Buffer; overwrite?: boolean; size?: number };
+function packet(entries: Entry[]) {
+  const bodies = entries.map((e) => Buffer.from(e.data as any));
+  const header = Buffer.from(JSON.stringify({ files: entries.map((e, i) => ({ path: e.path, size: e.size ?? bodies[i]!.length, overwrite: e.overwrite ?? false })) }));
+  const length = Buffer.alloc(4); length.writeUInt32BE(header.length);
+  return Buffer.concat([length, header, ...bodies]);
+}
+async function batch(entries: Entry[] | Buffer, target = dir) {
+  const r = await app.request(`/api/files/upload-batch?path=${encodeURIComponent(target)}`, { method: 'PUT', body: new Uint8Array(Buffer.isBuffer(entries) ? entries : packet(entries)) });
+  return { status: r.status, ...(await r.json()) };
+}
+const tree = async () => (await readdir(dir, { recursive: true })).sort();
+
+test('a packet creates folders and writes every file byte for byte, leaving no staging files', async () => {
+  const binary = Buffer.from(Array.from({ length: 4096 }, (_, i) => i % 256));
+  const r = await batch([
+    { path: 'proyecto/a.txt', data: 'uno' },
+    { path: 'proyecto/sub/más profundo/ñandú .bin', data: binary },
+    { path: 'proyecto/sub/vacio', data: '' },
+    { path: `proyecto/it's "raro" $(x).txt`, data: 'dos' },
+  ]);
+  expect(r.status).toBe(200);
+  expect(r.results.map((x: any) => [x.ok, x.created])).toEqual([[true, true], [true, true], [true, true], [true, true]]);
+  expect(await readFile(dir + '/proyecto/a.txt', 'utf8')).toBe('uno');
+  expect(await readFile(dir + '/proyecto/sub/más profundo/ñandú .bin')).toEqual(binary);
+  expect((await stat(dir + '/proyecto/sub/vacio')).size).toBe(0);
+  expect(r.results[3].path).toBe(`${dir}/proyecto/it's "raro" $(x).txt`);
+  expect((await tree()).filter((n) => String(n).includes('.axon-upload'))).toEqual([]);
+});
+
+test('never replaces a file without overwrite, and accepts a repeated packet', async () => {
+  await writeFile(dir + '/propio.txt', 'original');
+  const first = await batch([{ path: 'propio.txt', data: 'otro' }, { path: 'nuevo.txt', data: 'n' }]);
+  expect(first.results[0].ok).toBe(false);
+  expect(first.results[1].created).toBe(true);
+  expect(await readFile(dir + '/propio.txt', 'utf8')).toBe('original');
+  const again = await batch([{ path: 'nuevo.txt', data: 'n' }]);
+  expect(again.results[0]).toMatchObject({ ok: true, created: false });
+  const forced = await batch([{ path: 'propio.txt', data: 'otro', overwrite: true }]);
+  expect(forced.results[0].ok).toBe(true);
+  expect(await readFile(dir + '/propio.txt', 'utf8')).toBe('otro');
+  expect(await tree()).toEqual(['nuevo.txt', 'propio.txt']);
+});
+
+test('a bad file fails alone and cannot leave the destination', async () => {
+  await writeFile(dir + '/archivo', 'x');
+  await mkdir(dir + '/carpeta');
+  const r = await batch([
+    { path: '../escape.txt', data: 'x' }, { path: '/etc/escape', data: 'x' }, { path: 'a//b', data: 'x' }, { path: 'a/..', data: 'x' }, { path: 'con\\barra', data: 'x' },
+    { path: 'archivo/hijo.txt', data: 'x' }, { path: 'carpeta', data: 'x', overwrite: true }, { path: 'bien.txt', data: 'ok' },
+  ]);
+  expect(r.status).toBe(200);
+  expect(r.results.map((x: any) => x.ok)).toEqual([false, false, false, false, false, false, false, true]);
+  expect(await readFile(dir + '/bien.txt', 'utf8')).toBe('ok');
+  expect(await readFile(dir + '/archivo', 'utf8')).toBe('x');
+  expect(await tree()).toEqual(['archivo', 'bien.txt', 'carpeta']);
+});
+
+test('links cannot redirect writes outside the allowed roots or through an existing link', async () => {
+  await symlink('/proc', dir + '/fuera');
+  await writeFile(dir + '/destino-real', 'intacto');
+  await symlink(dir + '/destino-real', dir + '/enlace');
+  const r = await batch([{ path: 'fuera/x', data: 'x' }, { path: 'enlace', data: 'nuevo', overwrite: true }]);
+  expect(r.results[0].ok).toBe(false);
+  expect(r.results[1].ok).toBe(true);
+  // The link itself is replaced; whatever it pointed to is left alone.
+  expect(await readFile(dir + '/destino-real', 'utf8')).toBe('intacto');
+  expect(await readFile(dir + '/enlace', 'utf8')).toBe('nuevo');
+});
+
+test('rejects malformed, truncated and oversized packets without writing anything', async () => {
+  const good = packet([{ path: 'a', data: 'abc' }]);
+  for (const bad of [Buffer.from('no es un paquete'), good.subarray(0, good.length - 1), Buffer.concat([good, Buffer.from('z')]),
+    packet([{ path: 'a', data: 'abc', size: 2 }]), packet([]), packet(Array.from({ length: 501 }, (_, i) => ({ path: 'f' + i, data: '' })))]) {
+    expect((await batch(bad)).status).toBe(400);
+  }
+  expect((await batch([{ path: 'gigante', data: Buffer.alloc(8 * 1024 * 1024 + 1) }])).status).toBe(400);
+  expect((await batch(Buffer.alloc(13 * 1024 * 1024))).status).toBe(413);
+  expect((await batch([{ path: 'a', data: 'a' }], '/proc')).status).toBe(403);
+  expect(await tree()).toEqual([]);
+});
+
+test('writes a full packet of 500 files', async () => {
+  const r = await batch(Array.from({ length: 500 }, (_, i) => ({ path: `lote/d${i % 20}/f${i}.txt`, data: String(i) })));
+  expect(r.status).toBe(200);
+  expect(r.results.every((x: any) => x.ok && x.created)).toBe(true);
+  expect(await readFile(dir + '/lote/d19/f499.txt', 'utf8')).toBe('499');
+});
+
+test('only a fixed number of packets are processed at once', async () => {
+  const slot = createSlots(2);
+  let running = 0, peak = 0;
+  await Promise.all(Array.from({ length: 9 }, (_, i) => slot(async () => {
+    peak = Math.max(peak, ++running);
+    await new Promise((r) => setTimeout(r, 5));
+    running--;
+    if (i === 3) throw new Error('falla');
+  }).catch(() => {})));
+  expect(peak).toBe(2);
+  expect(await slot(async () => 'libre')).toBe('libre');
 });

@@ -1,9 +1,9 @@
 import type { Hono } from 'hono';
 import { body, only, protect } from './storage/http';
 import { MaintenanceError } from './storage/types';
-import { BUN_BIN, CONTAINER, OPENCODE_BIN, clean, lastLines, q, runWithStdin, safeJson, sh } from './openbot-shared';
+import { BUN_BIN, OPENCODE_BIN, clean, inBot, lastLines, q, runWithStdin, safeJson, sh } from './openbot-shared';
 
-/* Proveedores de modelos del OpenCode que corre DENTRO de OpenBot (no el del host: son instalaciones
+/* Proveedores de modelos del OpenCode que usa OpenBot, con sus datos en /var/lib/openbot (no el del usuario binary: son instalaciones
  * separadas y no comparten credenciales). Las claves viajan por stdin y nunca se devuelven al navegador:
  * solo se informa qué proveedores tienen credencial y de qué tipo. El login por OAuth (ChatGPT, Copilot)
  * no se maneja desde acá. */
@@ -15,7 +15,7 @@ const NO_KEY_PROVIDERS = new Set(['github-copilot', 'opencode']); // Copilot = O
 export interface CatalogProvider { id: string; name: string; models: number }
 export interface ProviderRow { id: string; name: string; type: string; models: number }
 
-// Corre dentro del contenedor con el bun de OpenBot. Lee la caché de modelos de OpenCode y auth.json.
+// Corre como el usuario openbot con el bun de OpenBot. Lee la caché de modelos de OpenCode y auth.json.
 const READ_JS = String.raw`
 const fs = require("fs");
 const read = (p, d) => { try { return JSON.parse(fs.readFileSync(p, "utf8")); } catch { return d; } };
@@ -47,7 +47,7 @@ process.stdin.on("end", () => {
 `;
 
 const b64 = (s: string) => Buffer.from(s).toString('base64');
-const inContainer = (script: string, stdin = false) => `docker exec ${stdin ? '-i ' : ''}-e HOME=/data ${CONTAINER} sh -c ${q(`${BUN_BIN}; test -n "$BUN" || exit 3; echo ${b64(script)} | base64 -d > /tmp/.axon-p.js; "$BUN" /tmp/.axon-p.js${stdin ? '' : ''}; rc=$?; rm -f /tmp/.axon-p.js; exit $rc`)}`;
+const inContainer = (script: string, _stdin = false) => inBot(`${BUN_BIN}; test -n "$BUN" || exit 3; F=$(mktemp /tmp/.axon-p.XXXXXX.js); echo ${b64(script)} | base64 -d > "$F"; "$BUN" "$F"; rc=$?; rm -f "$F"; exit $rc`);
 
 export function modelCounts(text: string): Record<string, number> {
   const out: Record<string, number> = {};
@@ -64,7 +64,7 @@ export function pickTestModel(models: string[]): string | null {
 }
 
 export async function readProviders() {
-  const r = await sh(`${inContainer(READ_JS)}; echo '@@MODELS'; docker exec -e HOME=/data ${CONTAINER} sh -c ${q(`${OPENCODE_BIN}; $B models 2>/dev/null`)}`, 60_000);
+  const r = await sh(`${inContainer(READ_JS)}; echo '@@MODELS'; ${inBot(`${OPENCODE_BIN}; $B models 2>/dev/null`)}`, 60_000);
   const [head, models = ''] = r.stdout.split('@@MODELS');
   const data = safeJson<{ catalog: CatalogProvider[]; saved: { id: string; type: string }[] }>(head.trim().split('\n').pop() || '');
   if (!data) throw new MaintenanceError('No se pudo leer la configuración de proveedores de OpenBot', 503);
@@ -121,11 +121,11 @@ export function registerOpenBotProviders(app: Hono) {
       const b = await body(c); only(b, ['provider']);
       const provider = typeof b.provider === 'string' ? b.provider : '';
       if (!PROVIDER_ID.test(provider)) throw new MaintenanceError('Proveedor no válido', 400);
-      const list = await sh(`docker exec -e HOME=/data ${CONTAINER} sh -c ${q(`${OPENCODE_BIN}; $B models ${provider} 2>/dev/null`)}`, 40_000);
+      const list = await sh(`${inBot(`${OPENCODE_BIN}; $B models ${provider} 2>/dev/null`)}`, 40_000);
       const model = pickTestModel(clean(list.stdout).split('\n').map((l) => l.trim()).filter((l) => l.startsWith(provider + '/')));
       if (!model) throw new MaintenanceError('Ese proveedor no tiene modelos disponibles con la credencial actual', 409);
       const t0 = Date.now();
-      const run = await sh(`docker exec -e HOME=/data ${CONTAINER} sh -c ${q(`${OPENCODE_BIN}; cd /tmp && timeout 80 $B run -m ${q(model)} 'Responde solo: ok'`)}`, 95_000);
+      const run = await sh(`${inBot(`${OPENCODE_BIN}; cd /tmp && timeout 80 $B run -m ${q(model)} 'Responde solo: ok'`)}`, 95_000);
       const reply = clean(run.stdout).split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('>')).pop() || '';
       return c.json({ ok: true, works: run.ok && reply.length > 0, model, reply: reply.slice(0, 80), ms: Date.now() - t0, detail: run.ok ? '' : lastLines(run.stdout + run.stderr) });
     } catch (e) { return fail(c, e, 'No se pudo probar el proveedor'); }

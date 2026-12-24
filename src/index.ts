@@ -3,7 +3,8 @@ import packageInfo from '../package.json';
 import { $ } from 'bun';
 import { Hono } from 'hono';
 import { browserWriteGuard, requestOriginAllowed, safePairTarget } from './browser-security';
-import { serveStatic, getConnInfo } from 'hono/bun';
+import { serveStatic } from 'hono/bun';
+import { captureRequestPeer, requestPeer } from './request-peer';
 import { compress } from 'hono/compress';
 import { readFile, writeFile, mkdir } from 'fs/promises';
 import { existsSync } from 'fs';
@@ -22,6 +23,8 @@ import {
 import { loadConfig, saveConfig, updateConfigAuth } from './config';
 import { LoginChallenges } from './login-challenges';
 import { domainsForPorts, domainsForProject } from './domain-associations';
+import { AnalyticsStore } from './analytics-store';
+import { registerAnalyticsAdmin, registerAnalyticsPublic } from './domain-analytics';
 import { checkDomainHost, applyDomainHostFix } from './domain-host-check';
 import { validateSettings, isForbiddenWebhookHost, maskWebhookUrl } from './settings-validation';
 import { getServerStats, getServerHosts } from './stats';
@@ -31,12 +34,13 @@ import {
   listPortProcesses,
   killPlan,
   killProcessTree,
+  closePortProcesses,
   getProcessDetail,
   maskCmd,
   maskArgv,
 } from './ports';
 import { applyPortPrefPatch, isValidPortPrefKey, type PortPrefPatch } from './port-prefs';
-import { isCriticalUnit } from './systemd-units';
+import { isCriticalUnit, isValidUnit, stopSystemdUnit } from './systemd-units';
 import { getJob, listJobs, runJob, setJobCompletionHook } from './jobs';
 import {
   getPrograms,
@@ -68,6 +72,7 @@ import {
   stopContainer,
   dockerDaemonError,
   isOwnContainer,
+  dockerRun,
 } from './docker';
 import {
   createDnsRecord,
@@ -81,6 +86,7 @@ import {
 } from './cloudflare';
 import type { AppConfig, DomainMapping, DomainStatus, Project } from './types';
 import { notify, setNotifyUrl, notifyConfigured } from './notify';
+import { PasskeyChallenges, relyingParty, registrationOptions, verifyRegistration, authenticationOptions, verifyAuthentication, cleanPasskeyName, deviceLabel } from './passkeys';
 import { generateTotpSecret, verifyTotp, totpUri, generateRecoveryCodes, hashRecoveryCode, consumeRecoveryCode } from './totp';
 import { loadHeartbeats, recordHeartbeat, lastState, allHeartbeats, uptimePct, pruneHeartbeats } from './heartbeats';
 import { FileCatalog, registerFileCatalogRoutes } from './file-catalog';
@@ -98,6 +104,8 @@ import { registerServerBrowserRoutes } from './server-browser';
 import { registerFanRoutes, fixtureFanRunner } from './fans';
 import { registerPowerRoutes, fixturePowerRunner } from './power';
 import { registerUsbRoutes, fixtureUsbRunner } from './usb';
+import { registerTempRoutes } from './temp-space';
+import { registerLinkRoutes } from './link-downloader';
 import { registerLibraryRoutes, libraryHostGuard, libraryFileOperation } from './library';
 import { registerSessionRoutes, recordSession, sessionIdForToken, sessionIdFromRequest, isRevoked, touchSession, revokeSession, listSessions, onSessionRevoked } from './sessions';
 import { registerOnboardingPublic, registerOnboardingRoutes } from './onboarding';
@@ -114,13 +122,18 @@ import { software, registerSoftwareRoutes, runSoftwareJob, softwareCommand, soft
 import { registerAgentRoutes, listAgents, invalidateAgentsCache, agentPathReferences, writeHostText } from './agents';
 import { registerAgentAccounts } from './agent-accounts';
 import { registerAgentUsage } from './agent-usage';
+import { registerAgentCatalog, catalogEntry } from './agent-catalog';
 import { registerAgentConsumption } from './agent-consumption';
 import { registerOpenBot } from './openbot';
 import { registerOpenBotWeb } from './openbot-web';
 import { registerOpenBotProviders } from './openbot-providers';
 import { registerOpenBotDoctor } from './openbot-doctor';
 import { registerOpenBotAgents } from './openbot-agents';
-import { hostTerminalCommand } from './terminal';
+import { registerMausBot } from './mausbot';
+import { registerMausBotSessions } from './mausbot-cookies';
+import { registerOpenBotCK } from './openbotck';
+import { registerBotLifecycle } from './bot-lifecycle';
+import { hostTerminalCommand, terminalHistoryCommand, terminalClientCommand, TMUX } from './terminal';
 
 import { MaintenanceRepository } from './storage/repository';
 import { MaintenanceError } from './storage/types';
@@ -244,6 +257,7 @@ setInterval(() => { heartbeatTick().catch(() => {}); }, HB_INTERVAL_MS).unref();
 heartbeatTick().catch(() => {});
 
 const app = new Hono();
+app.use('*', captureRequestPeer);
 app.use('/api/*', privateApiResponses);
 registerQaBoundary(app, maintenanceQaRoot);
 app.use('*', boundedRequestBody);
@@ -292,8 +306,7 @@ const TRUSTED_PROXIES = new Set(
 );
 
 function clientIp(c: any): string {
-  let peer = '';
-  try { peer = getConnInfo(c).remote.address || ''; } catch { /* non-Bun env (tests) */ }
+  const peer = requestPeer(c);
   if (!peer || !TRUSTED_PROXIES.has(peer)) return peer || 'unknown';
   return (
     c.req.header('cf-connecting-ip') ||
@@ -301,6 +314,32 @@ function clientIp(c: any): string {
     peer
   );
 }
+
+const analyticsStore = new AnalyticsStore(path.join(path.dirname(process.env.CONFIG_PATH || '/app/data/config.json'), 'analytics'));
+const analyticsDeps = { domains: () => config.domains, projects: refreshRunning, processes: listPortProcesses, ip: clientIp,
+  productionProcess: async (pid: number) => {
+    if (!Number.isInteger(pid) || pid < 1) return false;
+    try {
+      const values=(await readFile(`/proc/${pid}/environ`,'utf8')).split('\0');
+      const staticDirectory=values.find(v=>v.startsWith('STATIC_DIRECTORY='));
+      return values.includes('NODE_ENV=production') && (!staticDirectory || staticDirectory === 'STATIC_DIRECTORY=dist');
+    } catch { return false; }
+  },
+  dockerRoots: async (port: number) => {
+    const containers = (await listContainers()).filter(ct => ct.state === 'running' && ct.publicPorts.includes(port));
+    if (containers.length !== 1 || !/^[0-9a-f]{12,64}$/i.test(containers[0].id)) return [];
+    const result = await dockerRun(`inspect --format '{{json .Mounts}}' ${containers[0].id}`);
+    if (!result.ok) return [];
+    try {
+      const mounts = JSON.parse(result.stdout);
+      if (!Array.isArray(mounts)) return [];
+      return mounts.filter(m => m?.Type === 'bind' && typeof m.Source === 'string' && m.Source.startsWith('/') && ['/app','/workspace'].includes(m.Destination)).map(m => m.Source as string);
+    } catch { return []; }
+  },
+  directory: '', origin: `https://ports.${BASE_DOMAIN}` };
+analyticsStore.prune();
+setInterval(() => analyticsStore.prune(), 24 * 60 * 60 * 1000).unref();
+registerAnalyticsPublic(app, analyticsDeps, analyticsStore);
 
 function loginLockRemaining(c: any): number {
   const now = Date.now();
@@ -439,6 +478,50 @@ app.post('/api/login', async (c) => {
   return c.json({ ok: true });
 });
 
+// ---------- Passkey login (public) ----------
+// A verified passkey is already two factors (device + biometric/PIN), so it
+// replaces password and TOTP. Shares the login lockout counters.
+const passkeyChallenges = new PasskeyChallenges();
+app.post('/api/auth/passkey/login/options', async (c) => {
+  const locked = loginLocked(c);
+  if (locked) return locked;
+  const rp = relyingParty(c.req.raw);
+  if (!rp) return fail(c, 400, 'Las llaves de acceso necesitan HTTPS y un dominio (no una IP).');
+  const options = await authenticationOptions(rp);
+  return c.json({ ok: true, id: passkeyChallenges.put({ challenge: options.challenge, rp, kind: 'login' }), options });
+});
+
+app.post('/api/auth/passkey/login/verify', async (c) => {
+  const locked = loginLocked(c);
+  if (locked) return locked;
+  if (!requestOriginAllowed(c.req.raw)) return fail(c, 403, 'El origen de esta acción no está permitido.');
+  if (Number(c.req.header('content-length') || 0) > 16384) return fail(c, 413, 'Solicitud demasiado grande');
+  const raw = await c.req.text();
+  if (raw.length > 16384) return fail(c, 413, 'Solicitud demasiado grande');
+  const body = (() => { try { return JSON.parse(raw); } catch { return null; } })();
+  const pending = passkeyChallenges.take(body?.id, 'login');
+  if (!pending) return fail(c, 410, 'La verificación venció. Probá de nuevo.');
+  const credentialId = typeof body?.response?.id === 'string' ? body.response.id : '';
+  const passkey = (config.auth.passkeys || []).find(p => p.id === credentialId);
+  const counter = passkey ? await verifyAuthentication(pending, body.response, passkey) : null;
+  if (!passkey || counter === null) {
+    noteLoginFail(c, config.auth.username);
+    recordEvent('auth', `Llave de acceso rechazada desde ${clientIp(c)}`);
+    return fail(c, 401, passkey ? 'No se pudo verificar la llave de acceso.' : 'Esta llave de acceso no está registrada en AXON.');
+  }
+  await updateConfigAuth(config, auth => {
+    const stored = auth.passkeys?.find(p => p.id === passkey.id);
+    if (stored) { stored.counter = counter; stored.lastUsed = Date.now(); }
+  });
+  loginGuard.delete(clientIp(c));
+  recordEvent('auth', `Login con llave de acceso "${passkey.name}" desde ${clientIp(c)}`);
+  const username = config.auth.username;
+  const token = await createSession(username);
+  await recordSession(token, username, c.req.header('user-agent') || '', clientIp(c));
+  setSessionCookie(c, token);
+  return c.json({ ok: true });
+});
+
 app.post('/api/logout', async (c) => {
   // Revoke server-side too — the cookie is stateless, so clearing it alone
   // leaves the signed token valid for the rest of its TTL.
@@ -519,6 +602,7 @@ app.get('/api/health', c => {
   return c.json({ ok: true, version: process.env.AXON_VERSION || packageInfo.version, revision: process.env.AXON_REVISION || 'development', ...(maintenanceQaRoot ? {qa:true} : {}) });
 });
 app.use('/api/*', requireAuth);
+registerAnalyticsAdmin(app, analyticsDeps, analyticsStore);
 app.use('/api/*',async(c,next)=>{
   if(!['GET','HEAD'].includes(c.req.method)&&/^\/api\/(files|library|projects|compose|agents)(?:\/|$)/.test(c.req.path))await hostVolumes.snapshot(true);
   await next();
@@ -629,6 +713,64 @@ app.post('/api/auth/totp/disable', async (c) => {
   return c.json({ ok: true });
 });
 
+// ---------- Passkey management — authed ----------
+// Adding a passkey needs the password or a TOTP code: a stolen session cookie
+// alone must not be able to plant a permanent way in.
+const passkeyView = (c: any) => {
+  const rp = relyingParty(c.req.raw);
+  return (config.auth.passkeys || []).map(p => ({ id: p.id, name: p.name, created: p.created, lastUsed: p.lastUsed || null, rpID: p.rpID, backedUp: !!p.backedUp, here: p.rpID === rp?.rpID }));
+};
+app.get('/api/auth/passkeys', (c) => c.json({ ok: true, passkeys: passkeyView(c), supported: !!relyingParty(c.req.raw) }));
+
+app.post('/api/auth/passkeys/options', async (c) => {
+  const locked = loginLocked(c);
+  if (locked) return locked;
+  const rp = relyingParty(c.req.raw);
+  if (!rp) return fail(c, 400, 'Las llaves de acceso necesitan HTTPS y un dominio (no una IP). Entrá por tu dominio para crearla.');
+  const body = await c.req.json<{ code?: string; password?: string; name?: string }>().catch(() => ({} as { code?: string; password?: string; name?: string }));
+  if (!(await totpReauth(body))) {
+    noteLoginFail(c, String(c.get('user') || 'user'));
+    // 403, not 401: the session is fine, only the reauthentication failed.
+    return fail(c, 403, config.auth.totpSecret ? 'La contraseña o el código no son correctos.' : 'La contraseña no es correcta.');
+  }
+  if ((config.auth.passkeys || []).length >= 30) return fail(c, 400, 'Llegaste al máximo de 30 llaves de acceso. Borrá alguna que no uses.');
+  const options = await registrationOptions(rp, config.auth.username, config.auth.passkeys || []);
+  const name = cleanPasskeyName(body.name, deviceLabel(c.req.header('user-agent') || ''));
+  return c.json({ ok: true, id: passkeyChallenges.put({ challenge: options.challenge, rp, kind: 'register', name }), options });
+});
+
+app.post('/api/auth/passkeys/verify', async (c) => {
+  const body = await c.req.json<{ id?: string; response?: any }>().catch(() => ({} as { id?: string; response?: any }));
+  const pending = passkeyChallenges.take(body.id, 'register');
+  if (!pending) return fail(c, 410, 'El registro venció. Probá de nuevo.');
+  const passkey = await verifyRegistration(pending, body.response, pending.name || 'Llave de acceso');
+  if (!passkey) return fail(c, 400, 'No se pudo verificar la llave de acceso.');
+  if ((config.auth.passkeys || []).some(p => p.id === passkey.id)) return fail(c, 409, 'Esa llave de acceso ya estaba registrada.');
+  await updateConfigAuth(config, auth => { auth.passkeys = [...(auth.passkeys || []), passkey]; });
+  recordEvent('auth', `Llave de acceso "${passkey.name}" agregada por ${c.get('user')}`);
+  notify('Llave de acceso agregada', `"${passkey.name}" ya puede entrar a AXON. Si no fuiste vos, borrala en Configuración.`, 4).catch(() => {});
+  return c.json({ ok: true, passkeys: passkeyView(c) });
+});
+
+app.patch('/api/auth/passkeys/:id', async (c) => {
+  const id = c.req.param('id');
+  if (!(config.auth.passkeys || []).some(p => p.id === id)) return fail(c, 404, 'Llave de acceso no encontrada');
+  const body = await c.req.json<{ name?: string }>().catch(() => ({} as { name?: string }));
+  const name = cleanPasskeyName(body.name, '');
+  if (!name) return fail(c, 400, 'Usá un nombre de hasta 60 caracteres');
+  await updateConfigAuth(config, auth => { const p = auth.passkeys?.find(x => x.id === id); if (p) p.name = name; });
+  return c.json({ ok: true, passkeys: passkeyView(c) });
+});
+
+app.delete('/api/auth/passkeys/:id', async (c) => {
+  const id = c.req.param('id');
+  const passkey = (config.auth.passkeys || []).find(p => p.id === id);
+  if (!passkey) return fail(c, 404, 'Llave de acceso no encontrada');
+  await updateConfigAuth(config, auth => { auth.passkeys = (auth.passkeys || []).filter(p => p.id !== id); if (!auth.passkeys.length) delete auth.passkeys; });
+  recordEvent('auth', `Llave de acceso "${passkey.name}" eliminada por ${c.get('user')}`);
+  return c.json({ ok: true, passkeys: passkeyView(c) });
+});
+
 // ---------- Device pairing (QR login) ----------
 // Short-lived one-time tokens issued by an authed session; scanning the QR
 // lands on /pair?t=... which mints a real session and drops the token.
@@ -708,20 +850,30 @@ app.get('/api/ports', async (c) => {
 });
 
 app.get('/api/ports/:pid/plan', async (c) => {
-  const pid = parseInt(c.req.param('pid'), 10);
-  const plan = await killPlan(pid, config.domains);
+  const pid = Number(c.req.param('pid'));
+  if (!Number.isSafeInteger(pid) || pid <= 1) return fail(c, 400, 'PID inválido');
+  const plan = await killPlan(pid, config.domains, true);
   if (!plan) return fail(c, 404, 'El proceso ya no existe');
   return c.json({ ok: true, plan });
 });
 
 app.post('/api/ports/:pid/kill', async (c) => {
-  const pid = parseInt(c.req.param('pid'), 10);
-  const plan = await killPlan(pid, config.domains);
-  if (!plan) return fail(c, 404, 'El proceso ya no existe');
-  if (plan.blocked) return fail(c, 403, `No se puede cerrar: ${plan.blocked}`);
-  const result = await killProcessTree(pid);
-  if (!result.ok) return fail(c, 500, 'No se pudo cerrar el proceso', { detail: result.error });
-  return c.json({ ok: true, killed: result.killed, skipped: result.skipped });
+  const pid = Number(c.req.param('pid'));
+  if (!Number.isSafeInteger(pid) || pid <= 1) return fail(c, 400, 'PID inválido');
+  const result = await closePortProcesses([pid]);
+  const failure = result.failed[0];
+  if (failure) return fail(c, failure.status, failure.error);
+  return c.json({ ok: true, ...result });
+});
+
+app.post('/api/ports/close', async (c) => {
+  const body = await c.req.json<{ pids?: unknown }>().catch(() => null);
+  const pids = body?.pids;
+  if (!Array.isArray(pids) || !pids.length || pids.length > 500 ||
+      pids.some((pid) => !Number.isSafeInteger(pid) || pid <= 1)) {
+    return fail(c, 400, 'Lista de PIDs inválida');
+  }
+  return c.json({ ok: true, ...await closePortProcesses([...new Set<number>(pids)]) });
 });
 
 // Stop a systemd unit that supervises a process — the only way to really
@@ -734,7 +886,7 @@ app.post('/api/systemd/stop', async (c) => {
   const disable = body.disable === true;
   // First char must be alphanumeric — a leading '-' reaches systemctl as a
   // getopt flag, not a unit name.
-  if (!/^[A-Za-z0-9][A-Za-z0-9_.@:-]*\.(service|socket|timer|scope)$/.test(unit)) {
+  if (!isValidUnit(unit)) {
     return fail(c, 400, 'Nombre de unidad inválido');
   }
   // Stopping container/network/ssh infrastructure takes down the host, every
@@ -743,10 +895,7 @@ app.post('/api/systemd/stop', async (c) => {
     return fail(c, 403, 'Esa unidad es crítica para el sistema; no se puede detener desde Axon');
   }
   const action = disable ? 'disable --now' : 'stop';
-  const cmd = scope === 'user'
-    ? `export XDG_RUNTIME_DIR=/run/user/$(id -u); systemctl --user ${action} ${unit}`
-    : `systemctl ${action} ${unit}`;
-  const res = await hostExec(cmd, { user: scope === 'user' ? 'user' : 'root', timeoutMs: 25_000 });
+  const res = await stopSystemdUnit(unit, scope, disable);
   if (!res.ok) {
     return fail(c, 500, `systemctl ${action} ${unit} falló`, {
       detail: res.stderr || res.stdout || `exit ${res.code}`,
@@ -810,6 +959,26 @@ app.get('/api/programs', async (c) => {
 app.post('/api/programs/:id/install', async c => {
   try {
   const def = programById(c.req.param('id'));
+  if (def?.channel === 'uv' && def.installScript) {
+    // Herramienta de uv del registro (p. ej. Mistral Vibe): comando fijo, sin
+    // entrada del usuario. uv deja los ejecutables en ~/.local/bin.
+    if (!/^uv tool install [a-z0-9][a-z0-9._-]{0,80}$/.test(def.installScript)) return fail(c, 400, 'Este programa no tiene instalación gestionada');
+    const active = listJobs().find(j => j.status === 'running' && j.title === `Instalar ${def.name}`);
+    if (active) return c.json({ ok: true, job: active });
+    invalidateProgramsCache(); invalidateAgentsCache();
+    const job = runJob(`Instalar ${def.name}`, [{ label: `Instalar y verificar ${def.name}`, cmd: `${def.installScript} && ${def.detect[0].cmd}`, displayCommand: def.installScript, user: 'user', group: def.name }]);
+    return c.json({ ok: true, job });
+  }
+  if (def?.channel === 'script') {
+    // Vendored installer (Antigravity y similares): un único comando oficial
+    // del registro, sin entrada del usuario. El binario queda en ~/.local/bin.
+    if (!def.installScript || !/^curl -fsSL https:\/\/[a-z0-9.-]+\/[a-zA-Z0-9._/-]+ \| bash$/.test(def.installScript)) return fail(c, 400, 'Este programa no tiene instalación gestionada');
+    const active = listJobs().find(j => j.status === 'running' && (j.title === def.name || j.title === `Instalar ${def.name}`));
+    if (active) return c.json({ ok: true, job: active });
+    invalidateProgramsCache(); invalidateAgentsCache();
+    const job = runJob(`Instalar ${def.name}`, [{ label: `Instalar y verificar ${def.name}`, cmd: def.installScript, displayCommand: def.installScript, user: 'user', group: def.name }]);
+    return c.json({ ok: true, job });
+  }
   if (!def?.npmPkg || def.channel !== 'pnpm' || def.id === 'opencode' || !/^[@a-zA-Z0-9._/-]+$/.test(def.npmPkg)) return fail(c, 400, 'Este programa no tiene instalación gestionada');
   const active = listJobs().find(j => j.status === 'running' && (j.title === def.name || j.title === `Instalar ${def.name}`));
   if (active) return c.json({ ok: true, job: active });
@@ -819,6 +988,33 @@ app.post('/api/programs/:id/install', async c => {
   const job = runSoftwareJob(`Instalar ${def.name}`, [{ label: `Instalar y verificar ${def.npmPkg}`, cmd,displayCommand:'pnpm add -g '+spec,user:'root',group:'software:pnpm'}]);
   return c.json({ ok: true, job });
   }catch(e){return fail(c,409,(e as Error).message);}
+});
+
+// Biblioteca (registro ACP): instala el paquete publicado por el agente. Todo
+// sale del registro cacheado en el servidor, nunca del cuerpo del pedido.
+app.post('/api/agent-catalog/:id/install', async c => {
+  try {
+    const entry = await catalogEntry(c.req.param('id'));
+    if (!entry) return fail(c, 404, 'Agente no encontrado en el registro');
+    if (entry.axonId) return fail(c, 409, `${entry.name} ya es un agente de AXON: instalalo desde Programas o su ficha`);
+    const title = `Instalar ${entry.name}`;
+    const active = listJobs().find(j => j.status === 'running' && j.title === title);
+    if (active) return c.json({ ok: true, job: active });
+    invalidateProgramsCache(); invalidateAgentsCache();
+    if (entry.npxPackage) {
+      const name = entry.npxPackage.replace(/(.)@[^@/]*$/, '$1');
+      const spec = await softwareInstallSpec(name);
+      const cfg = await softwareConfig(); const cmd = await softwareCommand({ action: 'install-global', user: HOST_USER, settings: cfg.contexts?.[HOST_USER] || {}, spec });
+      const job = runSoftwareJob(title, [{ label: `Instalar ${name} (pnpm)`, cmd, displayCommand: 'pnpm add -g ' + spec, user: 'root', group: 'software:pnpm' }]);
+      return c.json({ ok: true, job });
+    }
+    if (entry.uvxPackage) {
+      const shq = (v: string) => `'${v.replace(/'/g, `'"'"'`)}'`;
+      const job = runJob(title, [{ label: `Instalar ${entry.uvxPackage} (uv)`, cmd: `uv tool install ${shq(entry.uvxPackage)}`, displayCommand: `uv tool install ${entry.uvxPackage}`, user: 'user', group: entry.name }]);
+      return c.json({ ok: true, job });
+    }
+    return fail(c, 400, 'Este agente sólo publica un binario: seguí la instalación de su sitio');
+  } catch (e) { return fail(c, 409, (e as Error).message); }
 });
 
 app.get('/api/programs/installed', async c => c.json(await software.get()));
@@ -842,6 +1038,8 @@ app.post('/api/programs/:id/update', async c => {
 app.post('/api/programs/:id/login', async (c) => {
   if (['codex', 'claude-code'].includes(c.req.param('id'))) return fail(c, 409, 'Elegí la cuenta en Agents → Cuenta → Conectar');
   const def = programById(c.req.param('id'));
+  // Logins de TUI (necesitan teclado): se abren en la terminal de AXON.
+  if (def?.auth?.loginTerminal) return c.json({ ok: true, terminalCommand: def.auth.loginTerminal, label: `${def.name} · Iniciar sesión` });
   if (!def?.auth?.login) return fail(c, 400, 'Este programa no tiene login automatizable');
   const job = runJob(`Login ${def.name}`, def.auth.login.map((s) => ({ ...s, group: def.name })));
   return c.json({ ok: true, job });
@@ -1992,6 +2190,8 @@ registerLogsRoutes(app);
 registerMetricsRoutes(app);
 registerFileCatalogRoutes(app,fileCatalog);
 registerLibraryRoutes(app,fileTransfers,fileCatalog);
+registerTempRoutes(app);
+registerLinkRoutes(app);
 registerSessionRoutes(app);
 registerFanRoutes(app, maintenanceQaRoot ? fixtureFanRunner() : undefined);
 registerPowerRoutes(app, maintenanceQaRoot ? fixturePowerRunner() : undefined);
@@ -2026,8 +2226,13 @@ registerDockerOpsRoutes(app, composeOpsGuard);
 registerAgentRoutes(app);
 registerAgentAccounts(app, maintenanceQaRoot ? async () => maintenanceQaRoot : fileHostHome, () => { invalidateProgramsCache(); invalidateAgentsCache(); });
 registerAgentUsage(app, maintenanceQaRoot ? async () => maintenanceQaRoot : fileHostHome);
+registerAgentCatalog(app);
 registerAgentConsumption(app, maintenanceQaRoot ? async () => maintenanceQaRoot : fileHostHome);
+registerBotLifecycle(app, fileHostHome);
 registerOpenBot(app);
+registerOpenBotCK(app);
+registerMausBot(app);
+registerMausBotSessions(app);
 registerOpenBotWeb(app);
 registerOpenBotProviders(app);
 registerOpenBotDoctor(app);
@@ -2106,8 +2311,8 @@ app.onError((err, c) => {
 // sesiones tmux ajenas al panel.
 app.delete('/api/term/:name', async (c) => {
   const name = (c.req.param('name') || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 32);
-  if (!name || !name.startsWith('axon-term')) return fail(c, 400, 'Sesión inválida');
-  const res = await hostExec(`tmux kill-session -t ${shq(name)}`, { user: 'user', timeoutMs: 8000 });
+  if (!name || !/^(axon-term|project-)/.test(name)) return fail(c, 400, 'Sesión inválida');
+  const res = await hostExec(`${TMUX} kill-session -t ${shq(name)}`, { user: 'user', timeoutMs: 8000 });
   if (!res.ok) {
     if (/can't find session|no server running/i.test(res.stderr || '')) return c.json({ ok: true });
     return fail(c, 500, 'No se pudo cerrar la sesión de terminal');
@@ -2115,8 +2320,23 @@ app.delete('/api/term/:name', async (c) => {
   recordEvent('system', `Terminal ${name} cerrada`);
   return c.json({ ok: true });
 });
+// Sessions still alive on AXON's tmux server — to reattach or close the ones
+// no tab shows anymore.
+app.get('/api/term/sessions', async (c) => {
+  const res = await hostExec(`${TMUX} list-sessions -F '#{session_name}\t#{session_created}\t#{session_activity}\t#{session_attached}\t#{pane_current_path}\t#{pane_current_command}' 2>&1`, { user: 'user', timeoutMs: 5000 });
+  if (!res.ok) {
+    if (/no server running|error connecting|No such file/i.test(res.stdout + res.stderr)) return c.json({ ok: true, sessions: [] });
+    return fail(c, 500, 'No se pudieron listar las sesiones de terminal');
+  }
+  const sessions = res.stdout.split('\n').filter(Boolean).slice(0, 200).map(line => {
+    const [name, created, activity, attached, cwd, command] = line.split('\t');
+    return { name, created: Number(created) || 0, activity: Number(activity) || 0, attached: Number(attached) || 0, cwd: cwd || '', command: command || '' };
+  }).filter(s => /^[a-zA-Z0-9_-]{1,80}$/.test(s.name));
+  return c.json({ ok: true, sessions });
+});
+
 interface WsProxyData { kind: 'proxy'; upstream: WebSocket; pendingClient: unknown[]; pendingServer: unknown[]; ws: Bun.ServerWebSocket<WsData> | null }
-interface WsTermData { kind: 'term'; proc?: ReturnType<typeof Bun.spawn>; session?: string; exec?: string; cols?: number; rows?: number; marker?: string }
+interface WsTermData { kind: 'term'; proc?: ReturnType<typeof Bun.spawn>; session?: string; exec?: string; cols?: number; rows?: number; marker?: string; history?: boolean; clientTty?: Promise<string> }
 type WsData = WsProxyData | WsTermData | LogsWsData;
 
 // Auth state for upgraded sockets — the token is verified at upgrade time,
@@ -2154,22 +2374,44 @@ function wsStillAuthed(data: WsData): boolean {
   return !cred || !cred.sid || !isRevoked(cred.sid);
 }
 
-function startTermSocket(ws: Bun.ServerWebSocket<WsData>): void {
+// The bridge's own tmux client tty, resolved once: resize and detach must
+// touch only this browser tab, not every viewer of the same session.
+function termClientTty(t: WsTermData): Promise<string> {
+  if (!t.marker || t.exec) return Promise.resolve('');
+  t.clientTty ??= (async () => {
+    for (let i = 0; i < 25; i++) {
+      const r = await hostExec(terminalClientCommand(t.marker!), { user: 'user', timeoutMs: 3000 }).catch(() => null);
+      const tty = r?.stdout.trim().split('\n')[0] || '';
+      if (/^\/dev\/pts\/\d+$/.test(tty)) return tty;
+      await Bun.sleep(80);
+    }
+    return '';
+  })();
+  return t.clientTty;
+}
+
+async function startTermSocket(ws: Bun.ServerWebSocket<WsData>): Promise<void> {
   const t = ws.data as WsTermData;
   const cols = t.cols || 120;
   const rows = t.rows || 40;
   const session = t.session || 'axon-term';
-  // exec mode: `docker exec -it` into a container instead of a tmux session.
-  // No persistence — the shell dies with the WS. `script` still provides the
-  // local PTY (docker -t allocates the container-side one); COLUMNS/LINES are
-  // a best-effort hint for the container's initial winsize.
-  const cmd = hostTerminalCommand({ session, cols, rows, exec: t.exec });
-  // exec sessions get a unique env marker so close() can sweep the orphaned
-  // host-side chain (bash → script → docker exec) by /proc/*/environ — the
-  // same targeted trick as PMLOG in logs.ts.
-  const marker = t.exec ? `AXONTERM=${crypto.randomUUID()}` : '';
-  t.marker = marker || undefined;
-  const proc = hostSpawnInteractive(marker ? `export ${marker}; ${cmd}` : cmd, { user: 'user' });
+  // Every bridge carries a unique env marker: exec sessions use it to sweep
+  // their orphaned host chain on close; tmux ones to find their own client.
+  const marker = `AXONTERM=${crypto.randomUUID()}`;
+  t.marker = marker;
+  // A reconnecting browser terminal starts empty: send the scrollback above
+  // tmux's visible screen first, then push it off the viewport so tmux's
+  // redraw lands on a clean screen and the history stays scrollable.
+  if (t.history && !t.exec) {
+    const h = await hostExec(terminalHistoryCommand(session), { user: 'user', timeoutMs: 6000 }).catch(() => null);
+    const text = (h?.stdout || '').replace(/\n+$/, '');
+    if (text && text.length < 8_000_000 && ws.readyState === WebSocket.OPEN) {
+      try { ws.send('\x1b[0m' + text.replace(/\r?\n/g, '\r\n') + '\x1b[0m\r\n' + '\r\n'.repeat(Math.max(0, rows - 1))); } catch { /* closed */ }
+    }
+  }
+  if (ws.readyState !== WebSocket.OPEN) return;
+  const cmd = hostTerminalCommand({ session, cols, rows, exec: t.exec, marker });
+  const proc = hostSpawnInteractive(cmd, { user: 'user' });
   t.proc = proc;
   const pump = async (stream: ReadableStream<Uint8Array> | undefined) => {
     if (!stream) return;
@@ -2278,6 +2520,7 @@ export default {
         exec: exec || undefined,
         cols: parseInt(url.searchParams.get('c') || '120', 10),
         rows: parseInt(url.searchParams.get('r') || '40', 10),
+        history: url.searchParams.get('h') === '1',
       };
       wsCredentials.set(data, { token, sid: sessionIdForToken(token) });
       // A root shell inside an arbitrary container is a high-impact action —
@@ -2305,7 +2548,7 @@ export default {
     open(ws: Bun.ServerWebSocket<WsData>) {
       armWsRevalidation(ws);
       if (ws.readyState !== WebSocket.OPEN) return;
-      if (ws.data.kind === 'term') { startTermSocket(ws); return; }
+      if (ws.data.kind === 'term') { void startTermSocket(ws); return; }
       if (ws.data.kind === 'logs') { startLogsSocket(ws as Bun.ServerWebSocket<LogsWsData>); return; }
       // Handlers were attached in fetch() before upgrade — just link the
       // socket and flush any upstream frames buffered in between.
@@ -2332,8 +2575,14 @@ export default {
               // size only; ignore the message.
               if (t.exec) return;
               const sess = t.session || 'axon-term';
-              const c = Math.max(2, Math.min(j.c, 500)), r = Math.max(2, Math.min(j.r, 200));
-              hostExec(`tmux resize-window -t ${sess} -x ${c} -y ${r} 2>/dev/null; tmux refresh-client -t ${sess} -C ${c},${r} 2>/dev/null; true`, { user: 'user', timeoutMs: 4000 }).catch(() => {});
+              const c = Math.floor(Math.max(2, Math.min(j.c, 500))), r = Math.floor(Math.max(2, Math.min(j.r, 200)));
+              // The tmux client lives on the `script` pty: setting that pty's
+              // winsize SIGWINCHes the client and tmux follows it. Resizing
+              // only the window left the client at its first size (80×24),
+              // so full-screen TUIs drew outside the visible corner.
+              void termClientTty(t).then(tty => hostExec(
+                (tty ? `stty -F ${shq(tty)} cols ${c} rows ${r} 2>/dev/null; ` : '') + `${TMUX} resize-window -t ${shq(sess)} -x ${c} -y ${r} 2>/dev/null; true`,
+                { user: 'user', timeoutMs: 4000 })).catch(() => {});
               return;
             }
             if (j.t === 'i' && typeof j.d === 'string') {
@@ -2367,8 +2616,9 @@ export default {
           if (proc) killHostProc(proc);
         };
         if (!ws.data.exec) {
-          const sess = ws.data.session || 'axon-term';
-          hostExec(`tmux detach-client -s ${sess} 2>/dev/null; true`, { user: 'user', timeoutMs: 3000 })
+          const data = ws.data as WsTermData;
+          termClientTty(data)
+            .then(tty => tty ? hostExec(`${TMUX} detach-client -t ${shq(tty)} 2>/dev/null; true`, { user: 'user', timeoutMs: 3000 }) : null)
             .catch(() => {})
             .finally(killProc);
           return;

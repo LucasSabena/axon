@@ -2,6 +2,7 @@ import type { Context, Hono } from 'hono';
 import { readFileSync } from 'fs';
 import * as path from 'path';
 import { atomicPrivateWrite } from './atomic-file';
+import { SESSION_TTL_MS } from './session-ttl';
 
 // ---------- Session / device registry ----------
 // Session tokens are stateless signed `base64(payload).sig` cookies
@@ -29,8 +30,12 @@ const FILE = path.join(
   'sessions.json'
 );
 
-// Tokens live 7 days (auth.ts createSession); entries older than that are dead.
-const ISSUED_MAX_AGE_MS = 8 * 24 * 60 * 60 * 1000;
+// Tokens live SESSION_TTL_MS and slide while used (auth.ts renewSession), so
+// entries are pruned by their recorded expiry. Legacy entries without one were
+// minted with the old 7-day lifetime.
+const ISSUED_MAX_AGE_MS = SESSION_TTL_MS + 24 * 60 * 60 * 1000;
+const LEGACY_TTL_MS = 7 * 86400000;
+const expiryOf = (s: IssuedSession): number => s.expiresAt ?? s.created + LEGACY_TTL_MS;
 const REVOKED_CAP = 2000;
 const SAVE_DEBOUNCE_MS = 4000;
 
@@ -50,16 +55,16 @@ function loadSync(): void {
           !(r && typeof r.jti === 'string' && r.jti && Number.isFinite(r.exp)))) {
       throw new Error('Registro de sesiones inválido');
     }
-    const cutoff = Date.now() - ISSUED_MAX_AGE_MS;
     for (const s of obj?.issued || []) {
-      if (s && typeof s.jti === 'string' && Number.isFinite(s.created) && s.created > cutoff) {
+      const expiresAt = Number.isFinite(s?.expiresAt) ? s.expiresAt : s?.created + LEGACY_TTL_MS;
+      if (s && typeof s.jti === 'string' && Number.isFinite(s.created) && expiresAt > Date.now()) {
         issued.set(s.jti, {
           jti: s.jti,
           username: String(s.username || ''),
           ua: String(s.ua || ''),
           created: s.created,
           lastSeen: Number.isFinite(s.lastSeen) ? s.lastSeen : s.created,
-          expiresAt: Number.isFinite(s.expiresAt) ? s.expiresAt : s.created + 7 * 86400000,
+          expiresAt,
           ip: String(s.ip || '').slice(0, 64),
           name: String(s.name || '').slice(0, 80),
         });
@@ -156,7 +161,7 @@ export async function recordSession(jtiOrToken: string, username: string, ua: st
     ua: String(ua || '').slice(0, 300),
     created: existing?.created ?? now,
     lastSeen: now,
-    expiresAt: existing?.expiresAt ?? tokenExpiry(jtiOrToken) ?? now + 7 * 86400000,
+    expiresAt: tokenExpiry(jtiOrToken) ?? existing?.expiresAt ?? now + SESSION_TTL_MS,
     ip: ip.slice(0, 64),
     name: existing?.name || '',
   });
@@ -178,7 +183,7 @@ export function touchSession(jtiOrToken: string, details?: { username: string; e
   let s = issued.get(jti);
   if (revokedHas(jti)) return;
   if (!s && details && details.expiresAt > Date.now()) {
-    s = { jti, username: details.username, ua: details.ua.slice(0, 300), ip: details.ip.slice(0, 64), expiresAt: details.expiresAt, created: Math.max(0, details.expiresAt - 7 * 86400000), lastSeen: Date.now() };
+    s = { jti, username: details.username, ua: details.ua.slice(0, 300), ip: details.ip.slice(0, 64), expiresAt: details.expiresAt, created: Date.now(), lastSeen: Date.now() };
     issued.set(jti, s); saveSoon();
   }
   if (!s) return;
@@ -193,7 +198,8 @@ export function touchSession(jtiOrToken: string, details?: { username: string; e
 // A deny entry only matters while its token could still verify: issued
 // entries carry the mint time, anything else gets the full max age.
 function revokedExpiry(jti: string): number {
-  return issued.get(jti)?.expiresAt ?? (issued.get(jti)?.created ?? Date.now()) + ISSUED_MAX_AGE_MS;
+  const s = issued.get(jti);
+  return s ? expiryOf(s) : Date.now() + ISSUED_MAX_AGE_MS;
 }
 
 const revokeListeners = new Set<(id: string) => void>();
@@ -206,7 +212,7 @@ function denySession(jti: string): void {
 }
 export async function revokeOtherSessions(current: string): Promise<number> {
   pruneIssued(); let count = 0;
-  for (const s of issued.values()) if (s.jti !== current && !revokedHas(s.jti) && (s.expiresAt ?? s.created + 7 * 86400000) > Date.now()) { denySession(s.jti); count++; }
+  for (const s of issued.values()) if (s.jti !== current && !revokedHas(s.jti) && expiryOf(s) > Date.now()) { denySession(s.jti); count++; }
   await flushSessions(); return count;
 }
 
@@ -249,10 +255,10 @@ export function isRevoked(jtiOrToken: string): boolean {
 // Drop entries older than the token lifetime — loadSync does this at boot,
 // but during long uptimes the map would otherwise grow forever.
 function pruneIssued(): void {
-  const cutoff = Date.now() - ISSUED_MAX_AGE_MS;
+  const now = Date.now();
   let dirty = false;
   for (const [jti, s] of issued) {
-    if (s.created <= cutoff) {
+    if (expiryOf(s) <= now) {
       issued.delete(jti);
       dirty = true;
     }
@@ -288,8 +294,8 @@ export function registerSessionRoutes(app: Hono): void {
         lastSeen: s.lastSeen,
         revoked: revokedHas(s.jti),
         current: s.jti === current,
-        expiresAt: s.expiresAt ?? s.created + 7 * 86400000,
-        expired: (s.expiresAt ?? s.created + 7 * 86400000) <= Date.now(),
+        expiresAt: expiryOf(s),
+        expired: expiryOf(s) <= Date.now(),
         ip: s.ip || '',
         name: s.name || '',
       })),

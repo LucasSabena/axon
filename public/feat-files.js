@@ -3913,6 +3913,113 @@
     }
   }
 
+  // ---------- Packets of small files ----------
+  // Thousands of small files go grouped: one request and one server process per
+  // packet instead of several per file. Big files keep the resumable path.
+  const PACKET_BYTES = 8 * 1024 * 1024, PACKET_FILES = 500, SMALL_FILE = PACKET_BYTES / 2;
+
+  // XMLHttpRequest because fetch can't report how much of the body has left.
+  function sendPacket(url, body, signal, onSent) {
+    return new Promise((resolve, reject) => {
+      signal.throwIfAborted();
+      const xhr = new XMLHttpRequest();
+      const abort = () => xhr.abort();
+      xhr.open('PUT', url);
+      xhr.timeout = 10 * 60_000;
+      xhr.upload.onprogress = (e) => { if (e.lengthComputable) onSent(e.loaded / e.total); };
+      xhr.onloadend = () => {
+        signal.removeEventListener('abort', abort);
+        if (signal.aborted) return reject(new DOMException('Cancelada', 'AbortError'));
+        let data = {};
+        try { data = JSON.parse(xhr.responseText); } catch { /* proxy error page */ }
+        if (xhr.status >= 200 && xhr.status < 300 && data.ok === true) return resolve(data);
+        const err = new Error(data.error || (xhr.status ? `HTTP ${xhr.status}` : 'Se cortó la conexión'));
+        err.status = xhr.status;
+        reject(err);
+      };
+      signal.addEventListener('abort', abort, { once: true });
+      xhr.send(body);
+    });
+  }
+
+  // One result per planned file, in order.
+  async function uploadPacket(destDir, plans, signal, progress) {
+    // Read first: a file that vanished or is locked fails alone, not its packet.
+    const reads = await Promise.allSettled(plans.map((p) => p.f.arrayBuffer()));
+    signal.throwIfAborted();
+    const results = new Array(plans.length);
+    const files = [], bodies = [], sent = [];
+    plans.forEach((p, i) => {
+      if (reads[i].status !== 'fulfilled') {
+        results[i] = { ok: false, error: 'No se pudo leer el archivo en tu equipo' };
+        return;
+      }
+      const folder = p.rel.split('/').slice(0, -1).join('/');
+      files.push({ path: folder ? `${folder}/${p.finalName}` : p.finalName, size: reads[i].value.byteLength, overwrite: p.overwritten });
+      bodies.push(reads[i].value);
+      sent.push(i);
+    });
+    if (!sent.length) return results;
+    const header = new TextEncoder().encode(JSON.stringify({ files }));
+    const length = new DataView(new ArrayBuffer(4));
+    length.setUint32(0, header.length);
+    const body = new Blob([length, header, ...bodies]);
+    const url = `/api/files/upload-batch?path=${encodeURIComponent(destDir)}`;
+    let data;
+    // Repeating a packet is safe: the server accepts files it already wrote.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        // The bar completes only once the server confirms the files are saved.
+        data = await sendPacket(url, body, signal, (fraction) => progress(fraction * 0.95));
+        break;
+      } catch (err) {
+        signal.throwIfAborted();
+        if (attempt >= 3 || (err.status && err.status < 500)) throw err;
+        await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+      }
+    }
+    sent.forEach((i, k) => {
+      const r = data.results?.[k];
+      results[i] = r?.ok ? { ok: true, value: { path: r.path, created: r.created } } : { ok: false, error: r?.error };
+    });
+    return results;
+  }
+
+  // Folders that come along inside a project and are rarely wanted. Only nested
+  // ones count: dropping node_modules itself is a deliberate choice.
+  const SKIPPABLE = [
+    { name: 'node_modules', hint: 'dependencias que se pueden reinstalar', omit: true },
+    { name: '.git', hint: 'historial del repositorio', omit: false },
+  ];
+  const insideFolder = (file, name) => (file.webkitRelativePath || file._relPath || '').split('/').slice(1, -1).includes(name);
+
+  // Resolves the set of folder names to leave out, or null to cancel.
+  function uploadSkipAsk(found) {
+    return new Promise((resolve) => {
+      const m = document.createElement('div');
+      m.className = 'modal fm-prompt-modal fm-skip-modal';
+      m.innerHTML = `
+        <div class="modal-content">
+          <h3>¿Subir todo?</h3>
+          <p class="fm-conflict-note">Lo que elegiste trae carpetas que suelen tener miles de archivos. Marcá las que querés dejar afuera.</p>
+          ${found.map((s) => `<label class="fm-conflict-all"><input type="checkbox" value="${esc(s.name)}"${s.omit ? ' checked' : ''}> <span>Omitir <b>${esc(s.name)}</b> · ${s.count} archivo${s.count === 1 ? '' : 's'} (${esc(s.hint)})</span></label>`).join('')}
+          <div class="modal-actions">
+            <button class="btn-secondary" data-act="cancel">Cancelar</button>
+            <button class="btn-primary" data-act="go">Subir</button>
+          </div>
+        </div>`;
+      const done = (v) => { m.remove(); document.removeEventListener('keydown', onKey, true); resolve(v); };
+      const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); done(null); } };
+      document.addEventListener('keydown', onKey, true);
+      m.querySelector('[data-act="cancel"]').addEventListener('click', () => done(null));
+      m.querySelector('[data-act="go"]').addEventListener('click', () =>
+        done(new Set([...m.querySelectorAll('input:checked')].map((i) => i.value)))
+      );
+      m.addEventListener('click', (e) => { if (e.target === m) done(null); });
+      document.body.appendChild(m);
+    });
+  }
+
   // Per-conflict choice modal — Explorer-style overwrite/rename/skip with an
   // "apply to all" toggle for the rest of the batch.
   function uploadConflictAsk(name, remaining) {
@@ -3943,12 +4050,34 @@
     });
   }
 
-  async function uploadFiles(files, destDir) {
-    destDir = destDir || S.cwd;
-    if (inTrash(destDir)) return toast('La papelera no admite subidas', 'warn', 'Subí los archivos a una carpeta normal.');
-    if (volumeAt(destDir)?.readOnly) return toast('Este volumen es de solo lectura', 'warn', 'No se pueden subir archivos aquí.');
-    const list = Array.from(files || []).filter(Boolean);
-    if (!list.length) return;
+  // `prep` is the dock's "Preparando subida" notice; drag & drop already opened
+  // one while reading folders. No failure here may end up silent.
+  async function uploadFiles(files, destDir, prep) {
+    try {
+      destDir = (destDir || S.cwd).replace(/(.)\/+$/, '$1');
+      if (inTrash(destDir)) return toast('La papelera no admite subidas', 'warn', 'Subí los archivos a una carpeta normal.');
+      if (volumeAt(destDir)?.readOnly) return toast('Este volumen es de solo lectura', 'warn', 'No se pueden subir archivos aquí.');
+      const list = Array.from(files || []).filter(Boolean);
+      if (!list.length) return;
+      prep ||= window.AxonUploadDock.prepare('Revisando archivos…');
+      await queueUpload(list, destDir, prep);
+    } catch (err) {
+      if (err?.name !== 'AbortError') toast('No se pudo subir', 'error', err?.message || String(err));
+    } finally {
+      prep?.done();
+    }
+  }
+
+  async function queueUpload(list, destDir, prep) {
+    const found = SKIPPABLE.map((s) => ({ ...s, count: list.filter((f) => insideFolder(f, s.name)).length })).filter((s) => s.count);
+    if (found.length) {
+      prep.update('Elegí qué subir');
+      const omit = await uploadSkipAsk(found);
+      prep.signal.throwIfAborted();
+      if (!omit) return;
+      list = list.filter((f) => ![...omit].some((name) => insideFolder(f, name)));
+      if (!list.length) { toast('Subida omitida — nada que subir', 'warn', '', 2500); return; }
+    }
     // 1. Plan every file: relative path → target dir + final name.
     const plan = list.map((f) => {
       const rel = (f.webkitRelativePath || f._relPath || f.name || 'archivo').replace(/^\/+/, '');
@@ -3963,15 +4092,36 @@
         overwritten: false,
       };
     });
-    // 2. Existing names per target dir (fetch fresh for non-cwd dirs).
+    // 2. Existing names per target dir. A subfolder that doesn't exist yet is
+    // never requested: its parent's listing already says so. A listing that
+    // fails aborts the upload instead of overwriting without asking.
+    const listings = new Map();
+    const listing = (d) => {
+      if (!listings.has(d)) listings.set(d, (async () => {
+        if (d !== destDir) {
+          const parent = await listing(parentOf(d));
+          if (!parent.dirs.has(d.slice(d.lastIndexOf('/') + 1))) return { names: new Set(), dirs: new Set() };
+        }
+        prep.signal.throwIfAborted();
+        const entries = (await Dirs.list(d, { fresh: true })).entries || [];
+        return {
+          names: new Set(entries.map((e) => e.name)),
+          dirs: new Set(entries.filter((e) => e.type === 'dir').map((e) => e.name)),
+        };
+      })());
+      return listings.get(d);
+    };
+    const targets = [...new Set(plan.map((p) => p.dir))];
     const dirSet = new Map();
-    for (const d of new Set(plan.map((p) => p.dir))) dirSet.set(d, null);
-    for (const d of dirSet.keys()) {
-      dirSet.set(d, new Set(d === S.cwd ? S.entries.map((e) => e.name) : await dirNames(d)));
+    for (const [i, d] of targets.entries()) {
+      prep.update(`Comparando con el destino · carpeta ${i + 1} de ${targets.length}`);
+      dirSet.set(d, new Set((await listing(d)).names));
     }
+    prep.signal.throwIfAborted();
     // 3. Resolve conflicts — overwrite / keep-both / skip, optionally batch.
     const conflicts = plan.filter((p) => dirSet.get(p.dir).has(p.name));
     if (conflicts.length) {
+      prep.update('Elegí qué hacer con los archivos que ya existen');
       let applyAll = null;
       for (const p of conflicts) {
         let act = applyAll;
@@ -3993,17 +4143,31 @@
     const todo = plan.filter((p) => !p.skip);
 
     const total = todo.length;
-    if (!total) return toast('Subida omitida — nada que subir', 'warn', '', 2500);
+    if (prep.signal.aborted || !total) {
+      prep.done();
+      if (!total) toast('Subida omitida — nada que subir', 'warn', '', 2500);
+      return;
+    }
     // Encolar en el dock global: si ya había una subida en curso, estos
     // archivos esperan su turno en cola en vez de rechazarse.
-    const results = await Promise.allSettled(todo.map((p) =>
+    // Shared by this drop's small files: the dock groups them into packets.
+    const packets = {
+      maxFiles: PACKET_FILES,
+      maxBytes: PACKET_BYTES,
+      run: (plans, { signal, onProgress }) => uploadPacket(destDir, plans, signal, onProgress),
+    };
+    const queuedJobs = todo.map((p) =>
       window.AxonUploadDock.enqueue({
         group: 'Archivos',
         name: p.finalName,
         size: p.f.size,
-        run: ({ signal, onProgress }) => uploadFileParts(p, signal, onProgress),
+        ...(p.f.size <= SMALL_FILE
+          ? { batch: packets, data: p }
+          : { run: ({ signal, onProgress }) => uploadFileParts(p, signal, onProgress) }),
       })
-    ));
+    );
+    prep.done(); // after enqueueing, so the dock never blinks out in between
+    const results = await Promise.allSettled(queuedJobs);
     const isCancel = (r) => r.status === 'rejected' && (r.reason?.name === 'AbortError' || r.reason?.cancelled);
     const created = [];
     let okCount = 0;
@@ -4012,7 +4176,8 @@
       const p = todo[i];
       if (r.status === 'fulfilled') {
         okCount++;
-        if (!p.overwritten) created.push(r.value.path);
+        // `created: false` is a packet file that was already there, identical.
+        if (!p.overwritten && r.value.created !== false) created.push(r.value.path);
       } else if (!isCancel(r)) {
         failed.push(`${p.rel}: ${r.reason?.message || 'Error'}`);
       }
@@ -4056,43 +4221,46 @@
 
   // Expand dropped folders: Chrome exposes them via webkitGetAsEntry; each
   // nested file gets _relPath stamped ("folder/sub/x.png") for the `rel` field.
-  async function collectDropped(dt) {
-    const items = Array.from(dt.items || []);
-    const out = [];
-    const readAll = (reader) =>
-      new Promise((res) => {
-        const acc = [];
-        const step = () =>
-          reader.readEntries((batch) => {
-            if (!batch.length) return res(acc);
-            acc.push(...batch);
-            step(); // readEntries returns batches — loop until empty
-          });
-        step();
-      });
+  // Whatever can't be read (path too long, cloud-only file, permissions) is
+  // reported in `unreadable` without stopping the rest.
+  async function collectDropped(dt, { signal, onFile } = {}) {
+    const files = [], unreadable = [];
+    const take = (file) => { files.push(file); onFile?.(files.length); };
     const walk = async (entry, prefix) => {
-      if (entry.isFile) {
-        const file = await new Promise((res, rej) => entry.file(res, rej));
-        file._relPath = (prefix + entry.name).replace(/^\/+/, '');
-        out.push(file);
-      } else if (entry.isDirectory) {
-        const subs = await readAll(entry.createReader());
-        for (const sub of subs) await walk(sub, prefix + entry.name + '/');
+      if (signal?.aborted) return;
+      try {
+        if (entry.isFile) {
+          const file = await new Promise((res, rej) => entry.file(res, rej));
+          file._relPath = (prefix + entry.name).replace(/^\/+/, '');
+          take(file);
+        } else if (entry.isDirectory) {
+          const reader = entry.createReader();
+          for (;;) { // readEntries returns batches — loop until empty
+            const batch = await new Promise((res, rej) => reader.readEntries(res, rej));
+            if (!batch.length || signal?.aborted) break;
+            for (const sub of batch) await walk(sub, prefix + entry.name + '/');
+          }
+        }
+      } catch {
+        unreadable.push(prefix + entry.name);
       }
     };
+    // The DataTransfer empties once the event handler yields: take everything
+    // needed from it before the first await.
+    const loose = Array.from(dt.files || []);
     const pending = [];
-    for (const item of items) {
+    for (const item of Array.from(dt.items || [])) {
       const entry = item.webkitGetAsEntry && item.webkitGetAsEntry();
       if (entry) pending.push(walk(entry, ''));
       else {
         const f = item.getAsFile && item.getAsFile();
-        if (f) out.push(f);
+        if (f) take(f);
       }
     }
     await Promise.all(pending);
     // Fallback for browsers without the entries API.
-    if (!out.length) out.push(...Array.from(dt.files || []));
-    return out;
+    if (!pending.length && !files.length) loose.forEach(take);
+    return { files, unreadable };
   }
 
   // ---------- Drag & drop upload ----------
@@ -4140,11 +4308,26 @@
     // Dropping onto a folder row targets that folder; the overlay falls back
     // to the cwd (dropTargetOf sees no row under an intercepting overlay).
     const dest = dropTargetOf(e) || S.cwd;
+    // Reading a big folder takes a while: say so from the very first moment.
+    const prep = window.AxonUploadDock.prepare('Leyendo lo que soltaste…');
     try {
-      const files = await collectDropped(e.dataTransfer);
-      uploadFiles(files, dest);
-    } catch {
-      uploadFiles(e.dataTransfer.files, dest);
+      const { files, unreadable } = await collectDropped(e.dataTransfer, {
+        signal: prep.signal,
+        onFile: (n) => prep.update(`Leyendo carpetas · ${n} archivo${n === 1 ? '' : 's'}`),
+      });
+      if (prep.signal.aborted) return;
+      if (unreadable.length) {
+        toast(`No se pudo leer ${unreadable.length} elemento${unreadable.length === 1 ? '' : 's'} — no se sube${unreadable.length === 1 ? '' : 'n'}`, 'warn', unreadable.slice(0, 6).join('\n'));
+      }
+      if (!files.length) {
+        if (!unreadable.length) toast('No hay archivos para subir', 'warn', 'Lo que soltaste está vacío.');
+        return;
+      }
+      await uploadFiles(files, dest, prep);
+    } catch (err) {
+      toast('No se pudo leer lo que soltaste', 'error', err?.message || String(err));
+    } finally {
+      prep.done();
     }
   });
 

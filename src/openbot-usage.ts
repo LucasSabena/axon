@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { CONTAINER, q, runWithStdin } from './openbot-shared';
+import { copyDb, q, runWithStdin } from './openbot-shared';
 
 /* Consumo de los agentes de OpenBot. Se lee de una COPIA de la base (nunca de la real).
  * Los costos usan EXACTAMENTE el mismo catálogo y las mismas reglas que la sección Agentes de AXON
@@ -86,8 +86,7 @@ export const CATALOG_FOLDER = '$HOME/.local/share/axon/agent-consumption';
 export function usageCommand(period: string, folder = CATALOG_FOLDER) {
   return [
     'T=$(mktemp -d) || exit 1; trap \'rm -rf "$T"\' EXIT',
-    `docker cp ${CONTAINER}:/data/.config/OpenBot/openbot.db "$T/openbot.db" >/dev/null 2>&1 || { echo '{"ok":false,"error":"No se pudo leer la base de OpenBot"}'; exit 0; }`,
-    `docker cp ${CONTAINER}:/data/.config/OpenBot/openbot.db-wal "$T/openbot.db-wal" >/dev/null 2>&1 || true`,
+    copyDb('"$T"', `echo '{"ok":false,"error":"No se pudo leer la base de OpenBot"}'; exit 0`),
     `mkdir -p "${folder}" && echo ${USAGE_B64} | base64 -d > "$T/u.py" && python3 "$T/u.py" "$T/openbot.db" ${q(period)} "${folder}"`,
   ].join('; ');
 }

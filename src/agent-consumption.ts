@@ -30,7 +30,7 @@ export function registerAgentConsumption(app: Hono, home: () => Promise<string>,
     const query = c.req.query();
     if (Object.keys(query).some(k => !['agent', 'period', 'tz', 'provider', 'model', 'account'].includes(k))) return c.json({ ok: false, error: 'Filtro no permitido' }, 400);
     const input = { agent: 'all', period: '7', tz: 'America/Argentina/Buenos_Aires', ...query, refreshPrices };
-    if (!['all', 'codex', 'claude', 'opencode', 'openchamber', 'gemini', 'devin'].includes(input.agent) || !['today', '7', '15', '30', 'all'].includes(input.period)) return c.json({ ok: false, error: 'Período o agente no válido' }, 400);
+    if (!['all', 'codex', 'claude', 'opencode', 'openchamber', 'gemini', 'devin', 'antigravity', 'vibe'].includes(input.agent) || !['today', '7', '15', '30', 'all'].includes(input.period)) return c.json({ ok: false, error: 'Período o agente no válido' }, 400);
     try { new Intl.DateTimeFormat('es-AR', { timeZone: input.tz }); }
     catch { return c.json({ ok: false, error: 'Zona horaria no válida' }, 400); }
     if (Object.values(query).some(v => typeof v !== 'string' || v.length > 240 || /[\u0000-\u001f]/.test(v))) return c.json({ ok: false, error: 'Filtro no válido' }, 400);

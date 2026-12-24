@@ -425,7 +425,7 @@ function processRow(p, isChild, groupRoot) {
   const hiddenBadge = hidden
     ? `<span class="badge badge-hidden">${icon('eye-off')} oculto</span>` : '';
   const unitBadge = p.identity.unit
-    ? `<span class="badge badge-other" title="Supervisado por ${esc(p.identity.unit)} — al cerrarlo se reinicia solo">${icon('refresh-ccw')} systemd</span>` : '';
+    ? `<span class="badge badge-other" title="Administrado por ${esc(p.identity.unit)}">${icon('refresh-ccw')} systemd</span>` : '';
   const domainLink = domainLinksHtml(p.domains || (p.domain ? [p.domain] : []));
   const folderCell = p.identity.projectRoot || p.cwd || '-';
   const portList = (p.ports || []).join(',');
@@ -713,18 +713,25 @@ $('#ports-table').addEventListener('click', async (e) => {
   } else if (btn.classList.contains('act-kill-all')) {
     const pids = (btn.dataset.pids || '').split(',').map((n) => parseInt(n, 10)).filter(Boolean);
     if (!pids.length) return;
-    if (!(await confirmDialog('Detener proyecto', `Se cerrarán ${pids.length} proceso(s) del proyecto.\nPIDs: ${pids.join(', ')}`, 'Detener'))) return;
+    const units = [...new Set(portsData.filter((p) => pids.includes(p.pid)).map((p) => p.identity.unit).filter(Boolean))];
+    const services = units.length ? `\nSe detendrán los servicios completos: ${units.join(', ')}.` : '';
+    if (!(await confirmDialog('Detener proyecto', `Se cerrarán ${pids.length} proceso(s) del proyecto.\nPIDs: ${pids.join(', ')}${services}`, 'Detener'))) return;
     btn.disabled = true;
     try {
-      let okCount = 0;
-      let failCount = 0;
-      for (const pid of pids) {
-        try { await api(`/api/ports/${pid}/kill`, { method: 'POST' }); okCount++; }
-        catch { failCount++; }
+      const { closed, failed } = await api('/api/ports/close', { method: 'POST', body: { pids } });
+      if (failed.length) {
+        const detail = failed.map(({ pid, error }) => `PID ${pid}: ${error}`).join('\n');
+        const message = closed.length ? `Se cerraron ${closed.length} de ${pids.length} procesos` : 'No se pudo cerrar el proyecto';
+        toast(message, closed.length ? 'warn' : 'error', detail);
+      } else {
+        toast('Proyecto detenido. Puertos liberados.', 'ok');
       }
-      toast(`Proyecto: ${okCount} proceso(s) cerrado(s)${failCount ? `, ${failCount} fallaron` : ''}`, failCount ? 'warn' : 'ok');
-      loadPorts();
-    } finally { if (btn.isConnected) btn.disabled = false; }
+    } catch (err) {
+      errToast(err);
+    } finally {
+      await loadPorts();
+      if (btn.isConnected) btn.disabled = false;
+    }
   }
 });
 
@@ -739,10 +746,17 @@ async function openKillModal(pid) {
   $('#kill-error').textContent = '';
   $('#kill-plan-body').innerHTML = 'Cargando…';
   $('#kill-modal').classList.remove('hidden');
-  $('#kill-confirm').disabled = true;
+  const confirm = $('#kill-confirm');
+  confirm.disabled = true;
+  $('#kill-title').textContent = 'Cerrar proceso';
+  $('#kill-confirm-label').textContent = 'Cerrar proceso';
   try {
     const { plan } = await api(`/api/ports/${pid}/plan`);
     if (ticket !== killTicket) return;
+    const service = plan.identity.unit;
+    const label = service ? 'Detener servicio' : 'Cerrar proceso';
+    $('#kill-title').textContent = label;
+    $('#kill-confirm-label').textContent = label;
     const tree = plan.tree.map((t, i) =>
       `<div class="kill-tree-row">${icon(i === 0 ? 'chevron-right' : 'corner-down-right')} <code>${t.pid}</code> ${esc(t.name)} <span class="cmd-cell">${esc(t.cmd.slice(0, 80))}</span></div>`
     ).join('');
@@ -751,22 +765,12 @@ async function openKillModal(pid) {
       ${plan.portsFreed.length ? `<p>Se liberarán los puertos: <strong>${plan.portsFreed.join(', ')}</strong></p>` : ''}
       ${plan.cwd ? `<p class="cmd-cell">Ruta: ${esc(plan.cwd)}</p>` : ''}
       ${plan.warnings.map((w) => `<p class="warning-line">${icon('triangle-alert')} ${esc(w)}</p>`).join('')}
-      <details><summary>Procesos que se cerrarán (${plan.tree.length})</summary>${tree}</details>`;
+      ${service ? '' : `<details><summary>Procesos que se cerrarán (${plan.tree.length})</summary>${tree}</details>`}`;
     refreshIcons();
-    const stopBtn = $('#kill-stop-service');
-    if (plan.identity.unit) {
-      stopBtn.classList.remove('hidden');
-      stopBtn.dataset.unit = plan.identity.unit;
-      stopBtn.dataset.scope = plan.identity.unitScope || 'user';
-    } else {
-      stopBtn.classList.add('hidden');
-      delete stopBtn.dataset.unit;
-    }
     if (plan.blocked) {
       $('#kill-error').textContent = `Bloqueado: ${plan.blocked}`;
-      $('#kill-confirm').disabled = true;
     } else {
-      $('#kill-confirm').disabled = false;
+      confirm.disabled = false;
     }
   } catch (err) {
     if (ticket !== killTicket) return;
@@ -777,37 +781,20 @@ async function openKillModal(pid) {
 
 $('#kill-cancel').addEventListener('click', () => $('#kill-modal').classList.add('hidden'));
 
-$('#kill-stop-service').addEventListener('click', async (e) => {
-  const btn = e.currentTarget;
-  const unit = btn.dataset.unit;
-  const scope = btn.dataset.scope || 'user';
-  if (!unit) return;
-  if (!(await confirmDialog('Detener servicio', `Se detiene ${unit}. También se puede deshabilitar para que no arranque solo.`, 'Detener'))) return;
-  btn.disabled = true;
-  try {
-    await api('/api/systemd/stop', { method: 'POST', body: { unit, scope } });
-    $('#kill-modal').classList.add('hidden');
-    toast(`Servicio ${unit} detenido`, 'ok', 'Sigue habilitado al arranque — deshabilitalo con: systemctl --user disable ' + unit, 6000);
-    loadPorts();
-  } catch (err) {
-    errToast(err);
-  } finally {
-    btn.disabled = false;
-  }
-});
 $('#kill-confirm').addEventListener('click', async () => {
   if (!killPid) return;
+  const ticket = killTicket;
   $('#kill-confirm').disabled = true;
   try {
     const res = await api(`/api/ports/${killPid}/kill`, { method: 'POST' });
-    $('#kill-modal').classList.add('hidden');
-    toast(`Proceso cerrado (${res.killed.length} PIDs)`, 'ok');
-    loadPorts();
+    if (ticket === killTicket) $('#kill-modal').classList.add('hidden');
+    toast(res.stoppedUnits.length ? 'Servicio detenido. Puertos liberados.' : 'Proceso cerrado. Puertos liberados.', 'ok');
   } catch (err) {
-    $('#kill-error').textContent = err.message;
-    if (err.detail) toast(err.detail, 'error');
+    if (ticket === killTicket) $('#kill-error').textContent = err.message;
+    else errToast(err);
   } finally {
-    $('#kill-confirm').disabled = false;
+    if (ticket === killTicket) $('#kill-confirm').disabled = false;
+    await loadPorts();
   }
 });
 
@@ -1390,6 +1377,7 @@ async function loadDomains() {
         <td class="cmd-cell">${esc(d.target)}</td>
         <td>${new Date(d.createdAt).toLocaleDateString()}</td>
         <td><div class="actions">
+          <button class="btn-action dm-analytics" data-id="${d.id}" data-domain="${esc(d.fullDomain)}">${icon('chart-no-axes-combined')} Estadísticas</button>
           <button class="btn-action dm-edit" data-id="${d.id}" data-sub="${esc(d.subdomain)}">${icon('pencil')} Editar</button>
           <button class="btn-danger dm-del" data-id="${d.id}">${icon('trash-2')} Eliminar</button>
         </div></td>`;
@@ -1551,7 +1539,9 @@ $('#domains-table').addEventListener('click', async (e) => {
   const btn = e.target.closest('button');
   if (!btn) return;
   const id = btn.dataset.id;
-  if (btn.classList.contains('dm-del')) {
+  if (btn.classList.contains('dm-analytics')) {
+    openDomainAnalytics(id, btn.dataset.domain);
+  } else if (btn.classList.contains('dm-del')) {
     const fqdn = btn.closest('tr')?.querySelector('.domain-link')?.textContent.trim() || id;
     const ok = await confirmDialog('Eliminar dominio', `Se borra ${fqdn}: el DNS de Cloudflare y la ruta del túnel.`);
     if (!ok) return;
@@ -1571,6 +1561,78 @@ $('#domains-table').addEventListener('click', async (e) => {
     openHostFixModal(id);
   }
 });
+
+function analyticsDevice(ua) {
+  const os = /Android/i.test(ua) ? 'Android' : /iPhone|iPad/i.test(ua) ? 'iOS' : /Windows/i.test(ua) ? 'Windows' : /Mac OS/i.test(ua) ? 'macOS' : /Linux/i.test(ua) ? 'Linux' : 'Sistema desconocido';
+  const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Navegador desconocido';
+  return `${os} · ${browser}`;
+}
+let analyticsRefreshTimer;
+async function openDomainAnalytics(id, domain) {
+  clearInterval(analyticsRefreshTimer);
+  let modal = document.getElementById('domain-analytics-modal');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'domain-analytics-modal'; modal.className = 'modal analytics-modal';
+    modal.setAttribute('role', 'dialog'); modal.setAttribute('aria-modal', 'true');
+    modal.innerHTML = `<div class="modal-content analytics-content"><button class="dialog-close icon-btn analytics-close" type="button" aria-label="Cerrar">×</button><div class="analytics-heading"><div><span class="analytics-kicker">ESTADÍSTICAS DEL DOMINIO</span><h3></h3></div></div><div class="analytics-main"></div></div>`;
+    document.body.appendChild(modal);
+    modal.querySelector('.analytics-close').onclick = () => { clearInterval(analyticsRefreshTimer); modal.classList.add('hidden'); };
+    modal.addEventListener('axon:dialog-cancel', () => modal.querySelector('.analytics-close').click());
+    modal.addEventListener('click', e => { if (e.target === modal) modal.querySelector('.analytics-close').click(); });
+  }
+  modal.classList.remove('hidden'); modal.querySelector('h3').textContent = domain;
+  const main = modal.querySelector('.analytics-main');
+  main.innerHTML = '<p>Cargando estadísticas…</p>';
+  let days = 30, lastFingerprint = '';
+  async function refresh() {
+    try {
+      const data = await api(`/api/domains/${encodeURIComponent(id)}/analytics?days=${days}`);
+      if (modal.classList.contains('hidden')) return;
+      const fingerprint = days + ':' + JSON.stringify(data);
+      if (fingerprint === lastFingerprint) return;
+      lastFingerprint = fingerprint;
+      const rows = data.recent || [], daily = data.daily || [], max = Math.max(1,...daily.map(x => x.views));
+      const bars = daily.map(x => `<div class="analytics-bar-wrap" title="${esc(x.day)}: ${x.views} visitas"><div class="analytics-bar" style="height:${Math.max(3, Math.round(x.views / max * 100))}%"></div></div>`).join('');
+      main.innerHTML = `<div class="analytics-top"><p><label>Período <select class="analytics-period"><option value="1" ${days === 1 ? 'selected' : ''}>24 horas</option><option value="7" ${days === 7 ? 'selected' : ''}>7 días</option><option value="30" ${days === 30 ? 'selected' : ''}>30 días</option><option value="365" ${days === 365 ? 'selected' : ''}>Un año</option></select></label> · conservación: un año</p><div><button class="btn-action analytics-install">${data.installation ? 'Comprobar instalación' : 'Instalar seguimiento'}</button> ${data.publication?.state === 'attention' && data.installation && data.installation.file !== '(manual)' ? '<button class="btn-action analytics-retry">Reintentar publicación</button>' : ''} ${!data.installation || data.installation.file === '(manual)' ? '<button class="btn-action analytics-manual">Código manual</button>' : ''} ${data.installation ? '<button class="btn-action analytics-remove">Retirar código</button>' : ''}</div></div>
+        ${data.publication ? `<p class="analytics-note" role="status">${esc(data.publication.message)}</p>` : ''}
+        ${data.publication?.state === 'running' ? '' : data.installation ? `<p class="analytics-note">${data.installation.file === '(manual)' ? 'Seguimiento manual activado; instalá el código en tu página.' : 'Código agregado al proyecto. Comprobá si ya está publicado en el sitio.'}</p>` : '<p class="analytics-note">La medición se activa al instalar el código en el proyecto asociado.</p>'}
+        <div class="analytics-metrics"><div><span>Activos ahora</span><strong>${Number(data.active?.count || 0)}</strong><small>Actividad en los últimos 5 minutos</small></div><div><span>Sesiones</span><strong>${Number(data.totals?.sessions || 0)}</strong><small>En el período elegido</small></div><div><span>Vistas</span><strong>${Number(data.totals?.views || 0)}</strong><small>Páginas visitadas</small></div></div>
+        <h4>Vistas por día</h4><div class="analytics-chart">${bars || '<p>Todavía no hay visitas registradas.</p>'}</div>
+        <h4>Páginas más vistas</h4><div class="analytics-pages">${(data.pages || []).map(p => `<div><span>${esc(p.page)}</span><strong>${Number(p.views)}</strong></div>`).join('') || '<p>Sin vistas registradas.</p>'}</div>
+        <h4>Actividad reciente</h4><div class="analytics-table-wrap"><table><thead><tr><th>Fecha</th><th>Evento y página</th><th>IP</th><th>Dispositivo</th><th>Pantalla</th></tr></thead><tbody>${rows.map(r => `<tr><td>${esc(new Date(r.at).toLocaleString())}</td><td>${esc(r.kind === 'click' ? 'Clic' : 'Visita')} ${r.target ? '· ' + esc(r.target) : ''} · ${esc(r.page)}</td><td>${esc(r.ip)}</td><td class="analytics-agent" title="${esc(r.agent)}">${esc(analyticsDevice(r.agent))}</td><td>${Number(r.width)} × ${Number(r.height)}</td></tr>`).join('') || '<tr><td colspan="5">Sin actividad registrada.</td></tr>'}</tbody></table></div>`;
+      if (data.publication?.state === 'running') main.querySelectorAll('.analytics-install,.analytics-remove,.analytics-manual,.analytics-retry').forEach(button => { button.disabled = true; });
+      main.querySelector('.analytics-period').onchange = e => { days = Number(e.target.value); refresh(); };
+      const retry = main.querySelector('.analytics-retry');
+      if (retry) retry.onclick = async () => {
+        try { const result = await api(`/api/domains/${encodeURIComponent(id)}/analytics/publish`, {method:'POST',body:{},busy:retry}); toast(result.reason, 'ok'); await refresh(); }
+        catch (err) { errToast(err); }
+      };
+      const manual = main.querySelector('.analytics-manual');
+      if (manual) manual.onclick = async () => {
+        try {
+          const result = await api(`/api/domains/${encodeURIComponent(id)}/analytics/manual`, {method:'POST',body:{},busy:manual});
+          await refresh();
+          const box = document.createElement('div'); box.className = 'analytics-manual-code';
+          const label = document.createElement('p'); label.textContent = 'Copiá este código antes del cierre de </head> en la página publicada:';
+          const input = document.createElement('textarea'); input.readOnly = true; input.value = result.code; input.rows = 3;
+          box.append(label,input); main.prepend(box); input.focus(); input.select();
+        } catch (err) { errToast(err); }
+      };
+      const remove = main.querySelector('.analytics-remove');
+      if (remove) remove.onclick = async () => {
+        if (!await confirmDialog('Retirar seguimiento', data.installation?.file === '(manual)' ? 'Se desactiva la recepción. Retirá el código de la página.' : 'Se retira el código del proyecto. Puede ser necesario volver a desplegarlo.', 'Retirar')) return;
+        try { const result = await api(`/api/domains/${encodeURIComponent(id)}/analytics/remove`, {method:'POST',body:{}}); toast(result.notice, 'ok'); await refresh(); } catch (err) { errToast(err); }
+      };
+      main.querySelector('.analytics-install').onclick = async e => {
+        const button = e.currentTarget; button.disabled = true;
+        try { const result = data.installation ? await api(`/api/domains/${encodeURIComponent(id)}/analytics/verify`) : await api(`/api/domains/${encodeURIComponent(id)}/analytics/install`, {method:'POST',body:{},busy:button}); toast(result.reason || result.notice || 'Instalación detectada', result.verified === false && !result.pending ? 'warn' : 'ok'); await refresh(); }
+        catch (err) { errToast(err); } finally { button.disabled = false; }
+      };
+    } catch (err) { main.textContent = 'No se pudieron cargar las estadísticas.'; errToast(err); }
+  }
+  await refresh(); analyticsRefreshTimer = setInterval(() => { if (!main.querySelector('.analytics-manual-code')) refresh(); }, 5000);
+}
 
 $('#domains-import-btn').addEventListener('click', async () => {
   try {
@@ -1953,11 +2015,6 @@ function setTheme(t) {
 }
 document.addEventListener('axon:theme', () => {
   drawSpark('spark-cpu', sparkHist.cpu); drawSpark('spark-ram', sparkHist.ram);
-  const style = getComputedStyle(document.documentElement);
-  for (const tab of termSessions.values()) if(tab.term) {
-    tab.term.options.theme = { background:style.getPropertyValue('--terminal-bg').trim(), foreground:style.getPropertyValue('--terminal-fg').trim(), cursor:style.getPropertyValue('--accent').trim() };
-    tab.term.options.fontFamily = style.getPropertyValue('--font-mono').trim();
-  }
 });
 $('#sidebar-collapse').addEventListener('click', () => {
   document.body.classList.toggle('sidebar-collapsed');
@@ -1984,7 +2041,7 @@ const CMDK_SECTION_ICON = {
   files:'folder-open', library:'images', terminal:'terminal', navegador:'globe', programs:'package',
   store:'store', metrics:'chart-line', logs:'scroll-text', ops:'heart-pulse',
   scripts:'code', storage:'hard-drive', compose:'layers', agents:'bot', settings:'settings',
-  backups:'archive', audit:'history', access:'plug', desktop:'monitor',
+  backups:'archive', audit:'history', access:'plug', desktop:'monitor', temp:'timer-reset',
 };
 
 function cmdkCommands() {
@@ -2313,294 +2370,7 @@ $('#service-create').addEventListener('click', async () => {
   }
 });
 
-// ---------- Terminal page (multi-session tmux tabs) ----------
-
-const termSessions = new Map(); // name → {term, fit, ws, page, tabBtn}
-let termCounter = 0;
-let activeTerm = null;
-const TERM_SESSIONS_KEY = 'pm.termSessions';
-
-function savedTermSessions() {
-  try { const v = JSON.parse(localStorage.getItem(TERM_SESSIONS_KEY) || '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
-}
-function saveTermSessions() {
-  // Only tmux-backed sessions persist across reloads; docker exec tabs die
-  // with their socket and must not be restored.
-  localStorage.setItem(TERM_SESSIONS_KEY, JSON.stringify([...termSessions.values()].filter((s) => !s.exec).map((s) => s.name)));
-}
-
-// opts.exec: open a docker exec shell into that container id/name instead of a
-// tmux session. opts.label: text shown on the tab (defaults to name).
-async function openTermTab(name, cwd, opts = {}) {
-  if(cwd&&!opts.exec){try{await api('/api/files?path='+encodeURIComponent(cwd));}catch(e){errToast(e);return;}}
-  try { await AxonAssets.terminal(); } catch (err) { errToast(err); return; }
-  if (termSessions.has(name)) { activateTermTab(name); return termSessions.get(name); }
-  const page = document.createElement('div');
-  page.className = 'term-page';
-  $('#term-pages').appendChild(page);
-
-  const t = new Terminal({ cursorBlink: true, fontSize: Math.max(12, Math.min(20, Number(localStorage.getItem('axon:terminal-font')) || 14)), fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--font-mono').trim(), theme: { background: getComputedStyle(document.documentElement).getPropertyValue('--terminal-bg').trim(), foreground: getComputedStyle(document.documentElement).getPropertyValue('--terminal-fg').trim(), cursor: getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() } });
-  const fit = new FitAddon.FitAddon();
-  t.loadAddon(fit);
-  t.open(page);
-  t.options.scrollback = 10000;
-  t.options.altClickMovesCursor = false;
-  t.options.linkHandler = { activate: (_event, url) => AxonTerminalTools.open(url) };
-  AxonTerminalTools.attach(t, page);
-
-  const tabBtn = document.createElement('div');
-  tabBtn.className = 'term-tab';
-  tabBtn.innerHTML = `<button class="term-tab-select" type="button">${icon('terminal')} <span>${esc(opts.label || name)}</span></button><button class="term-tab-x" type="button" aria-label="Cerrar sesión ${esc(opts.label || name)}">×</button>`;
-  tabBtn.querySelector('.term-tab-select').addEventListener('click', () => activateTermTab(name));
-  tabBtn.querySelector('.term-tab-x').addEventListener('click', async () => {
-    if(opts.exec && !(await confirmDialog('Cerrar terminal del contenedor', 'Se cierra esta sesión interactiva.', 'Cerrar sesión')))return;
-    closeTermTab(name);
-  });
-  $('#term-tabs').appendChild(tabBtn);
-
-  const sess = { term: t, fit, ws: null, page, tabBtn, name, exec: opts.exec || '', pendingCwd: cwd || '', pendingCommand: opts.command || '', retries: 0, closed: false, retryTimer: null, resizeTimer: null, ctrlArmed: false, altArmed: false };
-  t.parser.registerOscHandler(777, data => {
-    if (data !== 'axon-ready') return false;
-    if (sess.ws?.readyState === 1) {
-      if (sess.pendingCwd) { sess.ws.send(JSON.stringify({ t: 'i', d: `cd '${sess.pendingCwd.replace(/'/g, `'"'"'`)}'\n` })); sess.pendingCwd = ''; }
-      if (sess.pendingCommand) { sess.ws.send(JSON.stringify({ t: 'i', d: sess.pendingCommand + '\n' })); sess.pendingCommand = ''; }
-    }
-    return true;
-  });
-  termSessions.set(name, sess);
-  saveTermSessions();
-
-  t.onData((d) => sendTermInput(sess, d));
-  // Debounce: cada resize dispara un hostExec con tmux en el servidor — sin
-  // pausa, arrastrar una ventana spawnea decenas de procesos.
-  t.onResize(({ cols, rows }) => {
-    clearTimeout(sess.resizeTimer);
-    sess.resizeTimer = setTimeout(() => {
-      if (sess.ws?.readyState === 1) sess.ws.send(JSON.stringify({ t: 'r', c: cols, r: rows }));
-    }, 250);
-  });
-
-  connectTermTab(sess);
-  activateTermTab(name);
-  refreshIcons();
-  return sess;
-}
-
-// Input al ws aplicando el Ctrl "pegajoso" de la barra de teclas móvil:
-// si está armado, el próximo carácter se convierte en su código de control
-// (Ctrl+C → \x03) y las flechas en sus variantes Ctrl+flecha.
-const TERM_CTRL_SEQ = { '\x1b[A': '\x1b[1;5A', '\x1b[B': '\x1b[1;5B', '\x1b[C': '\x1b[1;5C', '\x1b[D': '\x1b[1;5D' };
-function sendTermInput(sess, d) {
-  if (sess.ctrlArmed) {
-    sess.ctrlArmed = false;
-    syncTermCtrl(sess);
-    if (d.length === 1) {
-      const c = d.toUpperCase().charCodeAt(0);
-      if (c >= 64 && c < 96) d = String.fromCharCode(c - 64);
-    } else if (TERM_CTRL_SEQ[d]) d = TERM_CTRL_SEQ[d];
-  }
-  if (sess.altArmed) {
-    sess.altArmed = false;
-    syncTermCtrl(sess);
-    d = '\x1b' + d;
-  }
-  if (sess.ws?.readyState === 1) sess.ws.send(JSON.stringify({ t: 'i', d }));
-}
-function syncTermCtrl(sess) {
-  const host = sess.tabBtn?.closest('.term-tabbar')?.parentElement;
-  const paint = (b, on) => {
-    b.classList.toggle('term-key-armed', on);
-    b.style.outline = on ? '2px solid var(--accent, #5e6ad2)' : '';
-    b.style.outlineOffset = '-2px';
-  };
-  const active = termSessions.get(activeTerm) === sess;
-  host?.querySelectorAll('.term-key-ctrl').forEach((b) => paint(b, active && sess.ctrlArmed));
-  host?.querySelectorAll('.term-key-alt').forEach((b) => paint(b, active && sess.altArmed));
-}
-
-// Barra de teclas especiales para móviles (sin teclado físico: Esc/Tab/Ctrl
-// y flechas son inalcanzables). Se inyecta desde JS porque es funcionalidad
-// de la sesión, no del markup estático.
-const TERM_KEYBAR = [
-  ['Esc', '\x1b'], ['Tab', '\t'], ['Ctrl', 'ctrl'], ['Alt', 'alt'],
-  ['←', '\x1b[D'], ['↓', '\x1b[B'], ['↑', '\x1b[A'], ['→', '\x1b[C'],
-  ['Home', '\x1b[H'], ['End', '\x1b[F'], ['PgUp', '\x1b[5~'], ['PgDn', '\x1b[6~'],
-];
-function ensureTermKeybar() {
-  if ($('#term-keybar')) return;
-  const bar = document.createElement('div');
-  bar.id = 'term-keybar';
-  bar.className = 'term-keybar';
-  bar.style.cssText = 'display:flex;gap:6px;padding:4px 8px;overflow-x:auto;flex:0 0 auto;touch-action:manipulation;border-bottom:1px solid var(--border, #262c3a);background:var(--bg-surface, #10141d)';
-  for (const [label, key] of TERM_KEYBAR) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'btn-secondary' + (key === 'ctrl' ? ' term-key-ctrl' : key === 'alt' ? ' term-key-alt' : '');
-    b.textContent = label;
-    b.style.cssText = 'padding:4px 10px;white-space:nowrap;flex:0 0 auto';
-    b.addEventListener('click', () => {
-      const sess = termSessions.get(activeTerm);
-      if (!sess) return;
-      // Ctrl/Alt son "pegajosos": modifican la próxima tecla (del teclado
-      // virtual del SO o de esta barra) y se sueltan solos.
-      if (key === 'ctrl') { sess.ctrlArmed = !sess.ctrlArmed; sess.altArmed = false; syncTermCtrl(sess); sess.term.focus(); return; }
-      if (key === 'alt') { sess.altArmed = !sess.altArmed; sess.ctrlArmed = false; syncTermCtrl(sess); sess.term.focus(); return; }
-      sendTermInput(sess, key);
-      sess.term.focus();
-    });
-    bar.appendChild(b);
-  }
-  const host = $('#tab-terminal');
-  host.insertBefore(bar, $('#term-pages'));
-  syncTermKeybarVisibility();
-  window.matchMedia('(pointer:coarse)').addEventListener('change', syncTermKeybarVisibility);
-}
-function syncTermKeybarVisibility() {
-  const bar = $('#term-keybar');
-  if (bar) bar.style.display = window.matchMedia('(pointer:coarse)').matches || !window.matchMedia('(pointer:fine)').matches ? 'flex' : 'none';
-}
-
-function updateTermStatus() {
-  const el = $('#term-connection'), sess = termSessions.get(activeTerm);
-  if (!el) return;
-  const ready = sess?.ws?.readyState;
-  el.textContent = !sess ? 'Sin sesión' : ready === 1 ? `Conectada · ${sess.name}` : ready === 0 ? 'Conectando…' : 'Desconectada · podés reconectar';
-}
-function connectTermTab(sess) {
-  if (sess.closed || sess.ws?.readyState === 0 || sess.ws?.readyState === 1) return;
-  clearTimeout(sess.retryTimer);
-  const old = sess.ws;
-  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  const wsUrl = sess.exec
-    ? `${proto}://${location.host}/ws/term?exec=${encodeURIComponent(sess.exec)}&c=${sess.term.cols}&r=${sess.term.rows}`
-    : `${proto}://${location.host}/ws/term?s=${encodeURIComponent(sess.name)}&c=${sess.term.cols}&r=${sess.term.rows}`;
-  const ws = new WebSocket(wsUrl);
-  // Swap the reference BEFORE closing the old socket so its onclose can't
-  // mark the new connection as offline.
-  sess.ws = ws;
-  if (old) { try { old.close(); } catch { /* gone */ } }
-  ws.binaryType = 'arraybuffer';
-  updateTermStatus();
-  ws.onopen = () => {
-    if (sess.ws !== ws || sess.closed) return;
-    sess.retries = 0; updateTermStatus();
-    sess.tabBtn.classList.remove('term-tab-offline');
-  };
-  ws.onmessage = (e) => {
-    if (sess.ws !== ws || sess.closed) return;
-    sess.term.write(typeof e.data === 'string' ? e.data : new Uint8Array(e.data));
-  };
-  ws.onclose = () => {
-    // A stale socket closing must not mark the replacement as offline.
-    if (sess.ws !== ws || sess.closed) return;
-    updateTermStatus();
-    // Reintento ilimitado con backoff (tope 30s) también con la pestaña en
-    // background — antes se rendía a los ~6 intentos y solo si la sección
-    // estaba activa, dejando la sesión muda sin aviso.
-    if (!sess.exec) {
-      const delay = Math.min(30_000, 1000 * 2 ** Math.min(sess.retries++, 5));
-      sess.retryTimer = setTimeout(() => connectTermTab(sess), delay);
-    }
-    sess.term.write('\r\n[desconectado — reintentando]\r\n');
-    sess.tabBtn.classList.add('term-tab-offline');
-  };
-}
-
-function activateTermTab(name) {
-  activeTerm = name;
-  updateTermStatus();
-  for (const [n, s] of termSessions) {
-    s.page.classList.toggle('active', n === name);
-    s.tabBtn.classList.toggle('active', n === name);
-    s.tabBtn.querySelector('.term-tab-select')?.setAttribute('aria-pressed', String(n===name));
-  }
-  const s = termSessions.get(name);
-  // Si la pestaña quedó offline en background, activarla la reconecta.
-  if (s) { connectTermTab(s); syncTermCtrl(s); requestAnimationFrame(() => { s.fit.fit(); s.term.focus(); }); }
-}
-
-function closeTermTab(name) {
-  const s = termSessions.get(name);
-  if (!s) return;
-  s.closed = true; clearTimeout(s.retryTimer); clearTimeout(s.resizeTimer);
-  try { s.ws?.close(); } catch { /* gone */ }
-  s.term.dispose();
-  s.page.remove();
-  s.tabBtn.remove();
-  termSessions.delete(name);
-  saveTermSessions();
-  // La sesión tmux del host sobrevive al detach y quedaba huérfana
-  // (axon-term-* acumuladas). Kill best-effort: si el endpoint falta, el
-  // 404 se ignora en silencio.
-  if (!s.exec) api(`/api/term/${encodeURIComponent(name)}`, { method: 'DELETE' }).catch(() => {});
-  if (activeTerm === name) {
-    const next = termSessions.keys().next().value;
-    if (next) activateTermTab(next);
-    else activeTerm = null;
-  }
-  updateTermStatus();
-}
-
-function openTerm(cwd) {
-  document.querySelector('.tab-btn[data-tab="terminal"]')?.click();
-  if (cwd) {
-    termCounter++;
-    openTermTab(`axon-term-${Date.now().toString(36)}-${termCounter}`, cwd);
-  } else if (!termSessions.size) {
-    termCounter++;
-    openTermTab('axon-term');
-  }
-}
-
-// Reconnect on click when offline
-$('#term-pages').addEventListener('click', () => {
-  const s = termSessions.get(activeTerm);
-  if (s && s.ws?.readyState > 1) connectTermTab(s);
-});
-
-$('#term-btn').addEventListener('click', () => openTerm());
-$('#term-new-tab').addEventListener('click', () => {
-  termCounter++;
-  openTermTab(`axon-term-${termCounter}`);
-});
-new ResizeObserver(() => { if (activeTerm && activeTabName === 'terminal') termSessions.get(activeTerm)?.fit.fit(); }).observe($('#term-pages'));
-document.addEventListener('axon:terminal-font', e => { for(const s of termSessions.values()) s.term.options.fontSize = e.detail; termSessions.get(activeTerm)?.fit.fit(); });
-document.addEventListener('visibilitychange', () => { if(!document.hidden && activeTabName === 'terminal') { const s=termSessions.get(activeTerm); if(s)connectTermTab(s); } });
-
-// openTermCmd(cmd): open a fresh terminal tab and type a command into it —
-// used by other features (docker exec, journalctl viewer, kill menus).
-function openTermCmd(cmd, opts = {}) {
-  document.querySelector('.tab-btn[data-tab="terminal"]')?.click();
-  termCounter++;
-  return openTermTab(`axon-term-${Date.now().toString(36)}-${termCounter}`, null, { ...opts, command: cmd });
-}
-
-// openTermExec(id, name): open a fresh terminal tab running an interactive
-// shell inside a docker container (`docker exec -it`). Not tmux-persistent —
-// the session dies when the tab/socket closes.
-async function openTermExec(id, name) {
-  // docker exec abre una shell con los privilegios del contenedor — pedir
-  // confirmación nombrando el container antes de lanzarla.
-  if (!(await confirmDialog('Terminal en contenedor', `Se abre una shell interactiva (docker exec) en ${name || id}.`, 'Abrir terminal'))) return;
-  document.querySelector('.tab-btn[data-tab="terminal"]')?.click();
-  termCounter++;
-  const label = (name || id).length > 20 ? `${(name || id).slice(0, 19)}…` : (name || id);
-  openTermTab(`pm-exec-${termCounter}`, '', { exec: id, label });
-}
-
-loaders.terminal = async () => {
-  try { await AxonAssets.terminal(); } catch (err) { errToast(err); return; }
-  ensureTermKeybar();
-  updateTermStatus();
-  if (!termSessions.size) {
-    const saved = savedTermSessions();
-    termCounter = saved.length;
-    for (const name of saved) await openTermTab(name);
-    if (!termSessions.size) await openTermTab('axon-term');
-  } else if (activeTerm) {
-    const s=termSessions.get(activeTerm); s?.fit.fit(); if(s)connectTermTab(s);
-  }
-};
+// ---------- Terminal: see terminal.js ----------
 
 // ---------- Navegador del servidor ----------
 
@@ -2624,6 +2394,7 @@ let browserInfo = null;
 let browserLive = false;
 let browserLiveTab = '';
 let browserLiveTimer = 0;
+let browserLiveTicket = 0;
 
 const browserAvailable = (r, view = browserView) => view === 'agents' ? !!r?.agentsAvailable : !!r?.available;
 
@@ -2685,21 +2456,30 @@ function liveTick() {
   const img = $('#browser-live-img');
   const q = new URLSearchParams({ which: browserView, t: String(Date.now()) });
   if (browserLiveTab) q.set('id', browserLiveTab);
-  img.onload = () => { if (browserLive) browserLiveTimer = setTimeout(liveTick, 1800); };
-  img.onerror = () => { if (browserLive) browserLiveTimer = setTimeout(liveTick, 5000); };
-  img.src = `/api/browser/screenshot?${q}`;
+  // Cargamos aparte y recién ahí cambiamos la imagen: así queda la captura
+  // anterior a la vista en vez de un recuadro vacío mientras baja la nueva.
+  const next = new Image(), ticket = ++browserLiveTicket;
+  next.onload = () => {
+    if (!browserLive || ticket !== browserLiveTicket) return;
+    next.id = img.id; next.alt = img.alt;
+    $('#browser-live-img').replaceWith(next);
+    browserLiveTimer = setTimeout(liveTick, 1800);
+  };
+  next.onerror = () => { if (browserLive && ticket === browserLiveTicket) browserLiveTimer = setTimeout(liveTick, 5000); };
+  next.src = `/api/browser/screenshot?${q}`;
 }
 
 // El iframe puede cargar el HTML de noVNC y quedarse sin WebSocket (proxy,
 // red del celu, sesión vencida). Es mismo origen, así que miramos adentro: si
-// a los ~12 s no hay canvas, pasamos a la vista en vivo por HTTP.
+// a los ~12 s no conectó, pasamos a la vista en vivo por HTTP. El canvas no
+// sirve de señal: noVNC lo crea antes de abrir el WebSocket.
 async function watchViewer(ticket) {
   const frame = $('#browser-frame');
   for (let i = 0; i < 8; i++) {
     await new Promise((r) => setTimeout(r, 1500));
     if (ticket !== browserTicket || !browserLoaded) return;
     try {
-      if (frame.contentDocument?.querySelector('canvas')) return;
+      if (frame.contentDocument?.documentElement.classList.contains('noVNC_connected')) return;
     } catch { return; } // no pudimos leerlo: no alarmamos
   }
   if (ticket !== browserTicket || !browserLoaded || browserLive) return;

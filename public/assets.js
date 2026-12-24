@@ -44,8 +44,10 @@
       })().catch(err => { featureFlight = null; throw err; });
     },
     async terminal() {
-      await Promise.all([stylesheet('/vendor/xterm.css?v=ba8e69856694'), script('/vendor/xterm.js?v=1f991ac3b4b2')]);
-      await script('/vendor/xterm-addon-fit.js?v=bdaefa370b1b');
+      await Promise.all([stylesheet('/vendor/xterm.css?v=854a7c0fb70e'), script('/vendor/xterm.js?v=14903579ff54')]);
+      // Listed literally so the build fingerprints each URL.
+      await Promise.all(['/vendor/xterm-addon-fit.js?v=ba3ea256ce06', '/vendor/xterm-addon-webgl.js?v=b85f8d4b3e97', '/vendor/xterm-addon-unicode11.js?v=72353b5178e1',
+        '/vendor/xterm-addon-search.js?v=7bc1b8c7b354', '/vendor/xterm-addon-clipboard.js?v=ddae2ca81f1c'].map(src => script(src)));
       if (typeof window.Terminal !== 'function' || typeof window.FitAddon?.FitAddon !== 'function') throw new Error('No se pudo iniciar la terminal. Reintentá la acción.');
     },
   };

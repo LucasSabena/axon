@@ -21,6 +21,7 @@ import type {
   KnownService,
   DomainMapping,
 } from './types';
+import { isCriticalUnit, isValidUnit, stopSystemdUnit } from './systemd-units';
 
 // --- Well-known services, keyed by process name (comm) ---
 const KNOWN_PROCESSES: Record<string, { name: string; icon: string; protect?: boolean }> = {
@@ -109,7 +110,7 @@ export async function scanListeners(): Promise<RawListener[]> {
   // The users:(...) chunk can hold several ("name",pid=N,fd=M) entries when a
   // socket is shared/inherited — emit one listener per pid instead of only
   // attributing it to the first process.
-  const re = /^(tcp|udp)\s+\S+\s+\d+\s+\d+\s+(\S+):(\d+)\s+\S+(?:\s+users:\(((?:\([^()]*\),?)+)\))?/gm;
+  const re = /^(tcp|udp)\s+\S+\s+\d+\s+\d+\s+(\S+):(\d+)\s+\S+(?:\s+users:\(((?:\(\"[^\"]*\",pid=\d+,fd=\d+\),?)+)\))?/gm;
   const procRe = /\("([^"]+)",pid=(\d+),/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(out)) !== null) {
@@ -594,15 +595,16 @@ function isIgnored(cmd: string): boolean {
   return ignoredPatterns.some((p) => p && lower.includes(p.toLowerCase()));
 }
 
-// systemd supervision: last cgroup path component that is a real .service unit.
-// e.g. .../user@1000.service/app.slice/zenzsual-producto-demo.service → user unit
-function systemdUnit(cgroup: string): { unit: string; scope: 'user' | 'system' } | undefined {
+function systemdUnit(cgroup: string): { unit: string; scope: 'user' | 'system'; group: string } | undefined {
   for (const line of cgroup.split('\n')) {
-    const p = line.split(':').pop() || '';
-    const last = p.split('/').pop() || '';
-    if (last.endsWith('.service') && !last.startsWith('user@') && last !== 'systemd-udevd.service') {
-      return { unit: last, scope: /user-\d+\.slice|user@/.test(p) ? 'user' : 'system' };
-    }
+    const group = /^\d+:(?:name=systemd)?:(\/.*)$/.exec(line)?.[1];
+    if (!group) continue;
+    // A container's cgroup namespace can prefix host paths with /../.
+    const parts = path.posix.normalize(group).split('/');
+    const manager = parts.findIndex((part) => /^user@\d+\.service$/.test(part));
+    const index = parts.findIndex((part, i) => i > manager && part.endsWith('.service'));
+    const unit = parts[index];
+    if (unit) return { unit, scope: manager < 0 ? 'system' : 'user', group: parts.slice(0, index + 1).join('/') };
   }
   return undefined;
 }
@@ -783,7 +785,7 @@ function stampPid(pid: number, start: number): void {
   }
 }
 
-export async function killPlan(pid: number, domains?: DomainMapping[]): Promise<KillPlan | null> {
+async function inspectPortProcess(pid: number, listeners: RawListener[]) {
   const [cmd, cwd, status, stat, comm, cgroup] = await Promise.all([
     procCmdline(pid),
     procCwd(pid),
@@ -796,17 +798,32 @@ export async function killPlan(pid: number, domains?: DomainMapping[]): Promise<
   const name = (comm || '').trim() || baseCmd(cmd) || '?';
   const uid = procUid(status);
 
-  const listeners = await scanListeners();
-  const ports = listeners.filter((l) => l.pid === pid).map((l) => l.port);
+  const ports = [...new Set(listeners.filter((l) => l.pid === pid).map((l) => l.port))];
   const identity = await classify(pid, name, cmd || name, cwd, uid, ports);
   const unit = systemdUnit(cgroup);
   if (unit) { identity.unit = unit.unit; identity.unitScope = unit.scope; }
-  const tree = await processTree(pid);
-  stampPid(pid, procStartTime(stat));
+  const blocked = identity.protected
+    ? identity.protectionReason || 'Proceso protegido'
+    : resolvePortPrefs(portPrefs, ports).hidden
+      ? 'El puerto está oculto en Puertos. Mostralo para poder cerrarlo.'
+      : hiddenByProject(identity) || undefined;
+  return { name, cmd, cwd, uid, identity, unit, ports, blocked, start: procStartTime(stat) };
+}
+
+export async function killPlan(pid: number, domains?: DomainMapping[], stopService = false): Promise<KillPlan | null> {
+  const listeners = await scanListeners();
+  const proc = await inspectPortProcess(pid, listeners);
+  if (!proc) return null;
+  const { name, cmd, cwd, uid, identity, unit } = proc;
+  const service = stopService ? unit : undefined;
+  const members = service ? await unitListenerPids(service.group, listeners) : [pid];
+  const ports = [...new Set(listeners.filter((l) => members.includes(l.pid)).map((l) => l.port))];
+  const tree = service ? [] : await processTree(pid);
+  stampPid(pid, proc.start);
 
   const warnings: string[] = [];
-  if (unit) {
-    warnings.push(`Supervisado por systemd (${unit.unit}, scope ${unit.scope}): si lo cerrás, se va a reiniciar solo. Usá "Detener servicio" para apagarlo de verdad.`);
+  if (service) {
+    warnings.push(`Se detendrá ${service.unit} y todos los procesos que administra.`);
   }
   if (tree.length > 0) warnings.push(`Este proceso tiene ${tree.length} proceso(s) hijo que también se cerrarán.`);
   if (ports.length > 1) warnings.push(`Liberará ${ports.length} puertos: ${ports.join(', ')}.`);
@@ -831,12 +848,109 @@ export async function killPlan(pid: number, domains?: DomainMapping[]): Promise<
     portsFreed: ports,
     tree: [{ pid, name, cmd: maskCmd(cmd || name) }, ...tree.map((t) => ({ ...t, cmd: maskCmd(t.cmd) }))],
     warnings,
-    blocked: identity.protected
-      ? identity.protectionReason || 'Proceso protegido'
-      : resolvePortPrefs(portPrefs, ports).hidden
-        ? 'El puerto está oculto en Puertos — mostralo para poder cerrarlo'
-        : hiddenByProject(identity) || undefined,
+    blocked: proc.blocked || (service ? await serviceCloseBlock(service, members, listeners) : undefined),
   };
+}
+
+async function unitListenerPids(group: string, listeners: RawListener[]) {
+  const pids = [...new Set(listeners.map((l) => l.pid).filter((pid) => pid > 0))];
+  const groups = await Promise.all(pids.map(async (pid) => systemdUnit(await readProc(pid, 'cgroup'))?.group));
+  return pids.filter((_, index) => groups[index] === group);
+}
+
+async function serviceCloseBlock(service: NonNullable<ReturnType<typeof systemdUnit>>, pids: number[], listeners: RawListener[]) {
+  if (!isValidUnit(service.unit)) return 'Nombre de unidad inválido';
+  if (isCriticalUnit(service.unit)) return `${service.unit} es una unidad crítica del sistema`;
+  const members = await Promise.all(pids.map((pid) => inspectPortProcess(pid, listeners)));
+  const blocked = members.find((member) => member?.blocked);
+  return blocked ? `${service.unit}: ${blocked.blocked}` : undefined;
+}
+
+export async function closePortProcesses(pids: number[]) {
+  const listeners = await scanListeners();
+  const failed: { pid: number; status: number; error: string }[] = [];
+  const actions = new Map<string | number, { pids: number[]; members: number[]; run: () => Promise<string | undefined> }>();
+  const killed: number[] = [];
+  const skipped: number[] = [];
+  const stoppedUnits: string[] = [];
+  const closed: number[] = [];
+
+  for (const pid of pids) {
+    const proc = await inspectPortProcess(pid, listeners);
+    if (!proc?.start || !proc.ports.length) {
+      failed.push({ pid, status: 404, error: 'El proceso ya no escucha en ningún puerto' });
+      continue;
+    }
+    const service = proc.unit;
+    if (proc.blocked) {
+      failed.push({ pid, status: 403, error: proc.blocked });
+      continue;
+    }
+    const key = service?.group ?? pid;
+    const pending = actions.get(key);
+    if (pending) {
+      pending.pids.push(pid);
+      continue;
+    }
+    const members = service ? await unitListenerPids(service.group, listeners) : [pid];
+    if (service) {
+      const blocked = await serviceCloseBlock(service, members, listeners);
+      if (blocked) {
+        failed.push({ pid, status: 403, error: blocked });
+        continue;
+      }
+    }
+    actions.set(key, { pids: [pid], members, run: async () => {
+      if (service) {
+        const [stat, cgroup] = await Promise.all([readProc(pid, 'stat'), readProc(pid, 'cgroup')]);
+        if (procStartTime(stat) !== proc.start || systemdUnit(cgroup)?.group !== service.group) {
+          return 'Cambió el proceso del servicio. Actualizá Puertos y volvé a intentar.';
+        }
+        const result = await stopSystemdUnit(service.unit, service.scope, false, service.group);
+        if (!result.ok) return `No se pudo detener ${service.unit}: ${result.stderr.trim() || result.stdout.trim() || `exit ${result.code}`}`;
+        stoppedUnits.push(service.unit);
+        killed.push(...members);
+      } else {
+        // Otra acción del lote puede haber cerrado un proceso hijo.
+        if (!await procAlive(pid)) return;
+        const result = await killProcessTree(pid, proc.start);
+        killed.push(...result.killed);
+        skipped.push(...(result.skipped || []));
+        if (!result.ok) return result.error || 'No se pudo cerrar el proceso';
+      }
+    } });
+  }
+
+  const successful = [];
+  for (const action of actions.values()) {
+    const error = await action.run();
+    if (error) failed.push(...action.pids.map((pid) => ({ pid, status: 500, error })));
+    else successful.push(action);
+  }
+
+  if (successful.length) {
+    // Give the kernel time to update the listener list and let an immediate
+    // restart register before reporting success.
+    await Bun.sleep(500);
+    const live = new Set((await scanListeners()).map(listenerKey));
+    for (const { pids, members } of successful) {
+      const remaining = [...new Set(listeners
+        .filter((l) => members.includes(l.pid) && live.has(listenerKey(l)))
+        .map((l) => l.port))];
+      if (remaining.length) {
+        const error = `Siguen activos los puertos: ${remaining.join(', ')}`;
+        failed.push(...pids.map((pid) => ({ pid, status: 409, error })));
+      } else {
+        closed.push(...pids);
+      }
+    }
+  }
+
+  return { closed, failed, killed: [...new Set(killed)], skipped: [...new Set(skipped)], stoppedUnits };
+}
+
+function listenerKey(listener: Listener): string {
+  return `${listener.proto} ${listener.address} ${listener.port}`;
 }
 
 // Callers may pass a starttime (jiffies, /proc/<pid>/stat field 22) captured
@@ -910,7 +1024,7 @@ export async function killProcessTree(pid: number, expectedStart?: number): Prom
   const stamps = new Map<number, number>();
   for (const t of targets) {
     const st = procStartTime(await readProc(t, 'stat'));
-    if (st > 0) stamps.set(t, st);
+    if (st > 0 && (t !== pid || st === start)) stamps.set(t, st);
   }
 
   const sendSignal = async (signal: 'TERM' | 'KILL') => {

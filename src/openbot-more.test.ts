@@ -87,18 +87,20 @@ const base = (): Snapshot => ({
 test('diagnóstico: todo bien y cada falla con su reparación', () => {
   expect(evaluate(base()).map((f) => f.id)).toEqual(['all-good']);
   const ids = (m: Partial<Snapshot>) => evaluate({ ...base(), ...m });
-  expect(ids({ container: { exists: false } })[0]).toMatchObject({ id: 'no-container', fix: { id: 'recreate' } });
+  expect(ids({ container: { exists: false } })[0]).toMatchObject({ id: 'no-container', level: 'bad' });
+  expect(ids({ container: { exists: false } })[0].fix).toBeUndefined();
   expect(ids({ container: { exists: true, state: 'exited' }, manualStop: true })[0]).toMatchObject({ id: 'stopped', level: 'warn', fix: { id: 'start' } });
   expect(ids({ container: { exists: true, state: 'exited' } })[0]).toMatchObject({ id: 'stopped', level: 'bad' });
   expect(ids({ startFailure: 'OpenBot database migration to version 38 failed.' })[0]).toMatchObject({ id: 'migration', fix: { id: 'repair-db' } });
   expect(ids({ statusText: 'Account: signed out. Sign in with: openbot login\n', sessionBackup: '20261016T204923Z' })[0]).toMatchObject({ id: 'signed-out', fix: { id: 'restore-session' } });
   expect(ids({ statusText: 'Account: signed out. Sign in\n' })[0].fix).toBeUndefined();
   expect(ids({ composeHasRootMount: true })[0]).toMatchObject({ id: 'root-mount', fix: { id: 'fix-compose' } });
-  expect(ids({ providerErrors: 2 }).some((f) => f.fix?.id === 'disable-broken-providers')).toBe(true);
+  // Ya no se ofrece apagar Codex y Claude: con la instalación directa funcionan.
+  expect(ids({ providerErrors: 2 }).some((f) => f.id === 'provider-errors' && f.fix?.id === 'restart')).toBe(true);
   expect(ids({ lastBackupAgeHours: 80 }).some((f) => f.id === 'old-backup')).toBe(true);
   expect(ids({ lastBackupAgeHours: null }).some((f) => f.id === 'no-backup')).toBe(true);
   expect(ids({ diskPct: 95 })[0]).toMatchObject({ id: 'disk-full', level: 'bad' });
-  expect(ids({ timers: { 'openbot-update': 'disabled', 'openbot-backup': 'enabled', 'openbot-watchdog': 'enabled' } }).some((f) => f.fix?.id === 'enable-timers')).toBe(true);
+  expect(ids({ timers: { 'openbot-safe-update': 'disabled', 'openbot-backup': 'enabled', 'openbot-update': 'enabled' } }).some((f) => f.fix?.id === 'enable-timers')).toBe(true);
   expect(ids({ update: { result: 'rolledback', detail: 'x' } }).some((f) => f.id === 'update-failed')).toBe(true);
   expect(ids({ providerCount: 0 }).some((f) => f.id === 'no-providers' && f.level === 'info')).toBe(true);
   const sorted = ids({ diskPct: 95, providerErrors: 1 }).map((f) => f.level);
@@ -106,7 +108,7 @@ test('diagnóstico: todo bien y cada falla con su reparación', () => {
 });
 
 test('parseSnapshot lee todas las secciones del host', () => {
-  const raw = ['running|healthy|2|2026-10-16T21:03:45Z|ghcr.io/nightly-labs/openbot:0.42.0', '@@STATUS', 'OpenBot 0.42.0', 'Account: a@b.com', '@@FLAGS', 'manual', 'rootmount', 'image: ghcr.io/nightly-labs/openbot:0.42.0',
+  const raw = ['running||openbot:0.42.0|2026-10-16T21:03:45Z|2', '@@STATUS', 'OpenBot 0.42.0', 'Account: a@b.com', '@@FLAGS', 'manual', 'rootmount', 'image: ghcr.io/nightly-labs/openbot:0.42.0',
     '@@DISK', '67', 'mounted', '@@BACKUPS', '1000', '8200', '@@UPDATE', '{"result":"ok","detail":"d"}', '@@TIMERS', 'openbot-update enabled', 'openbot-backup disabled', '@@LOGS', '3', '"message":"OpenBot database migration to version 38 failed."', '@@PROVIDERS', '2'].join('\n');
   const s = parseSnapshot(raw);
   expect(s).toMatchObject({ manualStop: true, composeHasRootMount: true, diskPct: 67, externalMounted: true, providerErrors: 3, providerCount: 2, container: { restarts: 2, state: 'running' } });

@@ -34,14 +34,6 @@
       }));bar.append(refresh);
     }
   }
-  const toolbar=document.createElement('div');toolbar.className='term-toolbar';
-  toolbar.innerHTML='<span id="term-connection" class="term-state" role="status">Sin sesión</span><button class="btn-secondary" id="term-reconnect">Reconectar</button><button class="btn-secondary" id="term-clear">Limpiar pantalla</button><button class="btn-secondary" id="term-copy">Copiar</button><button class="btn-secondary" id="term-paste">Pegar</button><button class="btn-secondary" id="term-select">Seleccionar todo</button><span class="term-hint">Ctrl/Cmd+C copia la selección · Shift+arrastrar selecciona cuando un programa captura el mouse</span>';
-  document.querySelector('#tab-terminal').prepend(toolbar);
-  document.querySelector('#term-reconnect').addEventListener('click',()=>{const s=termSessions.get(activeTerm);if(s)connectTermTab(s);});
-  document.querySelector('#term-clear').addEventListener('click',()=>termSessions.get(activeTerm)?.term.clear());
-  document.querySelector('#term-copy').addEventListener('click',()=>{const s=termSessions.get(activeTerm);if(!s)return;if(s.term.hasSelection())return AxonTerminalTools.copy(s.term.getSelection());const b=s.term.buffer.active;const lines=[];for(let i=Math.max(0,b.length-2000);i<b.length;i++)lines.push(b.getLine(i)?.translateToString(true)||'');return AxonTerminalTools.copy(lines.join('\n'));});
-  document.querySelector('#term-paste').addEventListener('click',()=>{const s=termSessions.get(activeTerm);if(s)AxonTerminalTools.paste(s.term);});
-  document.querySelector('#term-select').addEventListener('click',()=>termSessions.get(activeTerm)?.term.selectAll());
   const progress=document.createElement('div');progress.className='section-progress hidden';progress.id='section-progress';progress.setAttribute('role','status');progress.innerHTML=`${icon('loader','spin')} <span>Cargando datos…</span>`;
   document.querySelector('main.content').prepend(progress);
   document.addEventListener('axon:section',e=>{

@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, TZPATH
 
 FIELDS = ('input', 'output', 'cacheRead', 'cacheWrite', 'reasoning', 'cacheWrite1h')
-AGENTS = ('codex', 'claude', 'opencode', 'gemini', 'devin')
+AGENTS = ('codex', 'claude', 'opencode', 'gemini', 'devin', 'antigravity', 'vibe')
 CATALOG_URL = 'https://models.dev/api.json'
 
 def number(v):
@@ -73,6 +73,10 @@ def tokens(u, agent):
         write = number(u.get('cache_creation_input_tokens')); hourly = min(write, number(obj(u.get('cache_creation')).get('ephemeral_1h_input_tokens')))
         return dict(input=number(u.get('input_tokens')), output=number(u.get('output_tokens')), cacheRead=number(u.get('cache_read_input_tokens')),
                     cacheWrite=write, reasoning=number(obj(u.get('output_tokens_details')).get('thinking_tokens')), cacheWrite1h=hourly)
+    if agent == 'vibe':
+        # Vibe's session prompt count includes the cached prefix.
+        prompt = number(u.get('session_prompt_tokens')); read = min(prompt, number(u.get('session_cached_tokens')))
+        return dict(input=prompt - read, output=number(u.get('session_completion_tokens')), cacheRead=read, cacheWrite=0, reasoning=0, cacheWrite1h=0)
     if agent == 'opencode':
         cache = obj(u.get('cache')); reasoning = number(u.get('reasoning'))
         # Native OpenCode output excludes the separately stored reasoning.
@@ -278,6 +282,16 @@ class Catalog:
             rates['reasoning'] = reasoning_rate
         return dict(status='partial' if missing else 'priced', usd=usd, components=components, model=key, basis=basis, rates=rates, missing=missing)
 
+def parse_vibe(o, state):
+    """~/.vibe/logs/session/<id>/meta.json: cumulative stats per session. One
+    row per session; re-reads keep the larger counts (insert uses max)."""
+    session = text(o.get('session_id')) or state['session']
+    stats = obj(o.get('stats')); config = obj(o.get('config'))
+    model = config.get('active_model') or o.get('model') or obj(o.get('runtime')).get('model')
+    project = obj(o.get('environment')).get('working_directory') or ''
+    e = event(session, 'vibe', session, o.get('start_time') or o.get('end_time'), model, 'mistral', stats, project=project)
+    return [e] if e else []
+
 class Index:
     def __init__(self, home, budget=16):
         self.home = Path(home); self.folder = self.home / '.local/share/axon/agent-consumption'; private_dir(self.folder)
@@ -325,7 +339,8 @@ class Index:
 
     def roots(self):
         roots = [('codex', self.home / '.codex/sessions', 'unknown'), ('codex', self.home / '.codex/archived_sessions', 'unknown'),
-                 ('claude', self.home / '.claude/projects', 'unknown'), ('gemini', self.home / '.gemini/tmp', 'unknown')]
+                 ('claude', self.home / '.claude/projects', 'unknown'), ('gemini', self.home / '.gemini/tmp', 'unknown'),
+                 ('vibe', Path(os.environ.get('VIBE_HOME') or self.home / '.vibe') / 'logs/session', 'unknown')]
         base = self.home / '.local/share/axon/agent-accounts'
         for agent, subdirs in [('codex', ['sessions', 'archived_sessions']), ('claude', ['projects'])]:
             folder = base / agent
@@ -344,7 +359,7 @@ class Index:
                 if len(Path(directory).relative_to(root).parts) > 10: dirs[:] = []
                 for name in names:
                     p = Path(directory, name)
-                    if p.suffix not in ('.jsonl', '.json') or p.is_symlink() or (agent == 'gemini' and not name.startswith('session-')): continue
+                    if p.suffix not in ('.jsonl', '.json') or p.is_symlink() or (agent == 'gemini' and not name.startswith('session-')) or (agent == 'vibe' and name != 'meta.json'): continue
                     try: s = p.stat()
                     except OSError: continue  # vanished or unreadable between walk and stat
                     inode = (s.st_dev, s.st_ino)
@@ -358,7 +373,7 @@ class Index:
         if previous and previous['signature'] == signature: return
         offset = previous['offset'] if previous and previous['offset'] <= stat.st_size else 0
         state = json.loads(previous['state']) if previous and offset else dict(session=p.stem, account=account, basis='profile' if account != 'unknown' else 'unknown')
-        parser = {'codex': parse_codex, 'claude': parse_claude, 'gemini': parse_gemini}[agent]
+        parser = {'codex': parse_codex, 'claude': parse_claude, 'gemini': parse_gemini, 'vibe': parse_vibe}[agent]
         with p.open('rb') as f:
             if p.suffix == '.json':
                 if stat.st_size > 32_000_000: self.warnings.append('Un archivo JSON excede el límite de lectura.'); return
@@ -501,7 +516,11 @@ class Index:
                     accountAttribution='Cuenta creadora del chat o carpeta del perfil; si no está registrada, no se atribuye a la cuenta activa.',
                     projectAttribution='Sólo rutas de trabajo registradas por el historial nativo. Las solicitudes sin ruta no se atribuyen a un proyecto.',
                     project=project or None,
-                    unsupported=['Devin no expone en este host un historial de tokens por modelo.'] if agent in ('devin', 'all') else []),
+                    unsupported=[note for note in (
+                        'Devin no expone en este host un historial de tokens por modelo.' if agent in ('devin', 'all') else None,
+                        'Antigravity no expone un historial de tokens por modelo: el consumo se mide por cuota (panel Uso).' if agent in ('antigravity', 'all') else None,
+                        'Mistral Vibe guarda el total de tokens por sesión (no por pedido): cada sesión cuenta como un registro, fechado al inicio.' if agent == 'vibe' else None,
+                    ) if note]),
                     unpricedModels=sorted(unknown), accountLabels=account_labels, generatedAt=now)
 
 def main(request):

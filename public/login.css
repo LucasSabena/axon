@@ -81,6 +81,11 @@
 #login-screen .login-submit-spinner { display:none; width:17px; height:17px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:login-spin 800ms linear infinite; }
 #login-screen #login-form[aria-busy=true] .login-submit-spinner { display:block; }
 #login-screen #login-form[aria-busy=true] .login-submit-arrow { display:none; }
+#login-screen .login-passkey-sep { display:flex; align-items:center; gap:12px; margin:18px 0 0; color:var(--text-faint); font-size:11px; }
+#login-screen .login-passkey-sep::before,#login-screen .login-passkey-sep::after { content:''; flex:1; border-top:1px solid var(--border); }
+#login-screen .login-passkey-sep.hidden,#login-screen .login-passkey.hidden { display:none; }
+#login-screen .login-passkey { width:100%; min-height:48px; margin-top:18px; gap:10px; font-size:14px; }
+#login-screen .login-passkey svg { width:18px; height:18px; }
 #login-screen #login-error { color:var(--danger); line-height:1.6; border:1px solid color-mix(in srgb,var(--danger) 25%,transparent); }
 #login-screen .login-security { border-top:1px solid var(--border); padding-top:24px; margin-top:28px; color:var(--text-dim); font-size:11px; }
 #login-screen .login-ownership { color:var(--text-dim); text-align:center; font-size:11px; margin-top:8px; }

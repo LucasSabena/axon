@@ -1,4 +1,4 @@
-.axon-doc { width: 100%; height: 100%; min-width: 0; min-height: 0; display: flex; flex-direction: column; color: var(--text); background: var(--bg-canvas); overflow: hidden; }
+.axon-doc { position: relative; width: 100%; height: 100%; min-width: 0; min-height: 0; display: flex; flex-direction: column; color: var(--text); background: var(--bg-canvas); overflow: hidden; }
 .axon-doc:fullscreen { background: var(--bg-canvas); }
 .axon-doc-controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px; border-bottom: 1px solid var(--border); background: var(--bg-elevated); flex-shrink: 0; }
 .axon-doc-controls:empty { display: none; }
@@ -70,21 +70,190 @@
 .axon-doc-controls .axon-doc-tool:disabled { opacity: .4; cursor: default; }
 .axon-doc-hits:empty { display: none; }
 .axon-doc-body { flex: 1; min-height: 0; min-width: 0; display: flex; }
-.axon-doc-thumbs { display: none; flex: 0 0 auto; width: 148px; overflow-y: auto; overscroll-behavior: contain; padding: 10px 8px; border-right: 1px solid var(--border); background: var(--bg-elevated); }
-.axon-doc-side-on .axon-doc-thumbs { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.axon-doc-thumbs { display: none; flex: 0 0 auto; width: 168px; overflow-y: auto; overscroll-behavior: contain; padding: 10px 8px; border-right: 1px solid var(--border); background: var(--bg-elevated); }
+.axon-doc-side-on .axon-doc-thumbs { display: flex; flex-direction: column; gap: 8px; }
+.axon-doc-thumb-list { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.axon-doc-thumb-list[hidden], .axon-doc-outline[hidden], .axon-doc-side-tabs[hidden] { display: none; }
+.axon-doc-side-tabs { display: flex; gap: 2px; padding: 2px; border-radius: var(--radius-sm); background: var(--bg-canvas); }
+.axon-doc-side-tabs button { flex: 1; min-height: 26px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--text-dim); font-size: .72rem; cursor: pointer; }
+.axon-doc-side-tabs button[aria-selected=true] { background: var(--bg-elevated); color: var(--text); box-shadow: 0 1px 2px #0002; }
+.axon-doc-outline ul { list-style: none; margin: 0; padding: 0 0 0 10px; }
+.axon-doc-outline > ul { padding: 0; }
+.axon-doc-outline button { display: block; width: 100%; text-align: left; border: 0; background: none; color: var(--text); font-size: .76rem; line-height: 1.35; padding: 4px 6px; border-radius: var(--radius-sm); cursor: pointer; overflow-wrap: anywhere; }
+.axon-doc-outline button:hover { background: var(--bg-hover); }
 .axon-doc-thumb { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 4px; border: 2px solid transparent; border-radius: var(--radius-sm); background: none; cursor: pointer; color: var(--text-dim); font-size: .7rem; }
 .axon-doc-thumb:hover { border-color: var(--border-strong); }
 .axon-doc-thumb.active { border-color: var(--accent); color: var(--text); }
 .axon-doc-thumb-sheet { display: block; background: #fff; box-shadow: 0 1px 4px #0003; overflow: hidden; }
 .axon-doc-thumb-sheet canvas { display: block; width: 100%; height: 100%; }
 .axon-doc-scroll { position: relative; padding: 12px 16px 24px; background: var(--bg-canvas); }
-.axon-doc-pdf .axon-doc-page { margin: 0 auto 12px; flex-shrink: 0; }
+.axon-doc-pdf .axon-doc-page { margin: 0; flex-shrink: 0; }
+.axon-doc-row { display: flex; justify-content: center; align-items: flex-start; gap: 12px; width: max-content; min-width: 100%; margin: 0 0 12px; }
+.axon-doc[data-layout=double] .axon-doc-row, .axon-doc[data-layout=cover] .axon-doc-row { gap: 4px; }
+.axon-doc-links { position: absolute; inset: 0; z-index: 3; pointer-events: none; }
+.axon-doc-links a { position: absolute; pointer-events: auto; border-radius: 2px; }
+.axon-doc-links a:hover { background: rgba(40, 124, 212, .12); outline: 1px solid rgba(40, 124, 212, .35); }
+.axon-pdf-layer.capture ~ .axon-doc-links, .axon-doc[data-tool]:not([data-tool=select]) .axon-doc-links { pointer-events: none; }
+.axon-doc[data-tool]:not([data-tool=select]) .axon-doc-links a { pointer-events: none; }
+/* Page view menu */
+.axon-doc-menu { position: absolute; z-index: 40; width: 300px; max-width: calc(100% - 12px); padding: 14px 0 6px; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 12px 32px #0005; }
+.axon-doc-menu[hidden] { display: none; }
+.axon-doc-menu-title { display: block; padding: 0 16px 10px; font-size: .95rem; }
+.axon-doc-menu-choices { display: flex; gap: 14px; padding: 0 16px 12px; }
+.axon-doc-menu-choice { display: flex; flex-direction: column; align-items: center; gap: 6px; border: 0; background: none; color: var(--text); font-size: .8rem; cursor: pointer; padding: 0; }
+.axon-doc-menu-icon { display: grid; place-items: center; width: 64px; height: 52px; border: 1px solid var(--border-strong); border-radius: 4px; color: var(--text-dim); }
+.axon-doc-menu-icon .lucide-icon { width: 22px; height: 22px; }
+.axon-doc-menu-choice:hover .axon-doc-menu-icon { border-color: var(--text-dim); }
+.axon-doc-menu-choice[aria-pressed=true] .axon-doc-menu-icon { border: 2px solid var(--accent); color: var(--text); }
+.axon-doc-menu hr { border: 0; border-top: 1px solid var(--border); margin: 0 0 4px; }
+.axon-doc-menu-switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 16px; font-size: .82rem; cursor: pointer; }
+.axon-doc-menu-switch.disabled { opacity: .5; }
+.axon-doc-menu-switch input { appearance: none; flex: 0 0 auto; width: 40px; height: 22px; border-radius: 11px; background: var(--border-strong); position: relative; cursor: pointer; transition: background .15s; margin: 0; }
+.axon-doc-menu-switch input::after { content: ''; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .15s; }
+.axon-doc-menu-switch input:checked { background: var(--accent); }
+.axon-doc-menu-switch input:checked::after { transform: translateX(18px); }
+.axon-doc-menu-switch input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .axon-doc-pdf .axon-doc-page:not([data-ready]) { background: #fff linear-gradient(90deg, #0000 0, #00000008 50%, #0000 100%); }
 .axon-doc-pdf .axon-doc-page canvas { width: 100%; height: 100%; }
 .axon-doc .textLayer mark.axon-doc-hit { color: transparent; background: rgba(255, 196, 0, .45); border-radius: 2px; padding: 0; }
 .axon-doc .textLayer mark.axon-doc-hit.current { background: rgba(255, 110, 0, .65); outline: 2px solid rgba(255, 110, 0, .9); }
 @media (max-width: 640px) {
+  .axon-doc-tool-label { display: none; }
+  .axon-pdf-panel { position: absolute; left: 0; right: 0; bottom: 0; top: auto; width: auto !important; height: 55%; z-index: 20; border-left: 0 !important; border-top: 1px solid var(--border); }
   .axon-doc-group + .axon-doc-group { padding-left: 0; border-left: 0; }
   .axon-doc-side-on .axon-doc-thumbs { display: none; }
   .axon-doc-scroll { padding: 8px 6px 16px; }
 }
+
+/* Annotations: toolbar, page overlay, floating menus and comments panel. */
+.axon-doc-tool-label { margin-left: 4px; font-size: .78rem; }
+.axon-doc-badge { min-width: 16px; height: 16px; line-height: 16px; border-radius: 8px; background: var(--accent); color: #fff; font-size: 10px; margin-left: 3px; padding: 0 4px; }
+.axon-doc-badge[hidden] { display: none; }
+.axon-pdf-bar { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 6px 8px; border-bottom: 1px solid var(--border); background: var(--bg-elevated); flex-shrink: 0; }
+.axon-pdf-bar[hidden], .axon-pdf-bar [hidden] { display: none !important; }
+.axon-pdf-bar .axon-doc-tool, .axon-pdf-pop .axon-doc-tool { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; min-height: 32px; padding: 4px 6px; gap: 4px; font-size: .8rem; }
+.axon-pdf-bar .axon-doc-tool .lucide-icon, .axon-pdf-pop .axon-doc-tool .lucide-icon { width: 16px; height: 16px; }
+.axon-pdf-bar .axon-doc-tool.on { color: var(--accent); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.axon-pdf-bar .axon-doc-tool:disabled { opacity: .4; cursor: default; }
+.axon-pdf-bar select { min-height: 32px; border: 1px solid var(--border); background: var(--bg-input, var(--bg)); color: var(--text); border-radius: var(--radius-sm); font-size: .8rem; padding: 4px; }
+.axon-pdf-swatches { display: flex; gap: 5px; align-items: center; }
+.axon-pdf-swatch { width: 20px; height: 20px; padding: 0; border-radius: 50%; background: var(--sw); border: 2px solid var(--bg-elevated); box-shadow: 0 0 0 1px var(--border-strong); cursor: pointer; flex: 0 0 auto; }
+.axon-pdf-swatch.on { box-shadow: 0 0 0 2px var(--accent); }
+.axon-pdf-status { font-size: .74rem; color: var(--text-dim); max-width: 340px; }
+.axon-pdf-status[data-kind=error] { color: var(--danger, #e5484d); }
+.axon-pdf-status[data-kind=ok]::before { content: '✓ '; color: var(--success, #30a46c); }
+.axon-pdf-layer { position: absolute; inset: 0; z-index: 4; pointer-events: none; }
+.axon-pdf-layer.capture { pointer-events: auto; cursor: crosshair; touch-action: none; }
+.axon-doc[data-tool=note] .axon-pdf-layer.capture { cursor: copy; }
+.axon-doc[data-tool=freetext] .axon-pdf-layer.capture { cursor: text; }
+.axon-pdf-svg { position: absolute; inset: 0; z-index: 2; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.axon-pdf-ann { pointer-events: visiblePainted; cursor: pointer; }
+.axon-pdf-ann .hl { mix-blend-mode: multiply; }
+.axon-pdf-ann:hover .hl { filter: brightness(.95); }
+.axon-pdf-frame { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 5 3; pointer-events: none; }
+.axon-pdf-preview { pointer-events: none; }
+.axon-pdf-note { position: absolute; width: 24px; height: 24px; margin: -2px 0 0 -2px; display: grid; place-items: center; padding: 0; border: 1px solid #0006; border-radius: 5px; background: var(--note); color: #1d1d1d; box-shadow: 0 1px 4px #0004; pointer-events: auto; cursor: pointer; touch-action: none; }
+.axon-pdf-note .lucide-icon { width: 14px; height: 14px; }
+.axon-pdf-note.selected, .axon-pdf-note:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.axon-pdf-dot { position: absolute; width: 10px; height: 10px; margin: -5px 0 0 -2px; border-radius: 50%; background: var(--accent); border: 2px solid #fff; pointer-events: auto; cursor: pointer; box-shadow: 0 1px 3px #0005; }
+.axon-pdf-text { position: absolute; box-sizing: border-box; padding: 2px; font-family: Helvetica, Arial, sans-serif; line-height: 1.2; white-space: pre-wrap; overflow-wrap: anywhere; overflow: hidden; transform-origin: center; pointer-events: auto; cursor: move; }
+.axon-pdf-text:hover, .axon-pdf-text.selected { outline: 1px dashed var(--accent); }
+.axon-pdf-text-edit { position: absolute; box-sizing: border-box; z-index: 6; padding: 2px; margin: 0; font-family: Helvetica, Arial, sans-serif; line-height: 1.2; background: #fffffff2; border: 1px dashed var(--accent); border-radius: 2px; resize: none; outline: none; pointer-events: auto; transform-origin: center; overflow: auto; }
+.axon-pdf-pop { position: absolute; z-index: 30; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; max-width: calc(100% - 12px); padding: 5px; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px #0004; }
+.axon-pdf-pop[hidden], .axon-pdf-card[hidden] { display: none; }
+.axon-pdf-sep { width: 1px; align-self: stretch; background: var(--border); margin: 0 2px; }
+.axon-pdf-card { position: absolute; z-index: 31; width: 300px; max-width: calc(100% - 12px); padding: 10px; background: var(--bg-elevated); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 12px 32px #0005; display: flex; flex-direction: column; gap: 8px; }
+.axon-pdf-card-head { display: flex; align-items: center; gap: 8px; font-size: .78rem; }
+.axon-pdf-card-head span { flex: 1; color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.axon-pdf-card textarea, .axon-pdf-item textarea { width: 100%; box-sizing: border-box; resize: vertical; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-input, var(--bg)); color: var(--text); font: inherit; font-size: .84rem; line-height: 1.45; padding: 6px 8px; }
+.axon-pdf-card-foot { display: flex; justify-content: flex-end; gap: 6px; }
+.axon-pdf-panel { display: none; flex: 0 0 300px; width: 300px; min-height: 0; flex-direction: column; border-left: 1px solid var(--border); background: var(--bg-elevated); }
+.axon-pdf-panel-on .axon-pdf-panel { display: flex; }
+.axon-pdf-panel-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 12px 6px; font-size: .86rem; }
+.axon-pdf-panel > input { margin: 0 12px 8px; min-height: 30px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-input, var(--bg)); color: var(--text); padding: 4px 8px; font-size: .8rem; }
+.axon-pdf-panel-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 10px 12px; }
+.axon-pdf-page-head { margin: 10px 2px 6px; font-size: .7rem; text-transform: uppercase; letter-spacing: .04em; color: var(--text-dim); font-weight: 600; }
+.axon-pdf-item { position: relative; margin-bottom: 8px; padding: 8px; border: 1px solid var(--border); border-left: 3px solid var(--note); border-radius: var(--radius-sm); background: var(--bg-panel, var(--bg)); }
+.axon-pdf-item.active { border-color: var(--accent); border-left-color: var(--note); box-shadow: 0 0 0 1px var(--accent); }
+.axon-pdf-item-head { display: flex; gap: 8px; align-items: center; width: 100%; padding: 0 26px 0 0; border: 0; background: none; color: var(--text); text-align: left; cursor: pointer; }
+.axon-pdf-kind { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: color-mix(in srgb, var(--note) 30%, transparent); flex: 0 0 auto; }
+.axon-pdf-kind .lucide-icon { width: 13px; height: 13px; }
+.axon-pdf-meta { display: flex; flex-direction: column; min-width: 0; font-size: .78rem; }
+.axon-pdf-meta b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.axon-pdf-meta small { color: var(--text-dim); font-size: .7rem; }
+.axon-pdf-item blockquote { margin: 6px 0 0; padding: 2px 8px; border-left: 2px solid var(--note); color: var(--text-dim); font-size: .78rem; font-style: italic; overflow-wrap: anywhere; max-height: 5.6em; overflow: hidden; }
+.axon-pdf-item textarea { margin-top: 6px; min-height: 30px; resize: none; }
+.axon-pdf-item textarea[readonly] { border-color: transparent; background: none; padding: 2px 0; }
+.axon-pdf-del { position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; }
+.axon-pdf-del .lucide-icon { width: 14px; height: 14px; }
+.axon-pdf-empty { color: var(--text-dim); font-size: .8rem; line-height: 1.5; padding: 8px 2px; }
+
+/* Resize handles, form fields, stamps and signatures. */
+.axon-pdf-handle { fill: #fff; stroke: var(--accent); stroke-width: 1.5; pointer-events: all; cursor: nwse-resize; }
+.axon-pdf-handle[data-handle="10"], .axon-pdf-handle[data-handle="01"] { cursor: nesw-resize; }
+.axon-pdf-handle[data-handle^=p] { cursor: move; }
+.axon-pdf-stamp { position: absolute; display: block; pointer-events: auto; cursor: move; transform-origin: center; user-select: none; -webkit-user-drag: none; object-fit: fill; }
+.axon-pdf-stamp.ghost { cursor: pointer; }
+.axon-pdf-stamp.selected { outline: 1px dashed var(--accent); outline-offset: 2px; }
+.axon-pdf-field { position: absolute; box-sizing: border-box; margin: 0; padding: 0 3px; border: 1px solid #6c8fd6; border-radius: 2px; background: #e8efff; color: #111; font-family: Helvetica, Arial, sans-serif; line-height: 1.15; pointer-events: auto; transform-origin: center; outline: none; resize: none; }
+.axon-pdf-field:hover { background: #dbe6ff; }
+.axon-pdf-field:focus { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent); background: #fff; }
+.axon-pdf-field:disabled { background: #f1f1f1; border-color: #ccc; color: #444; }
+textarea.axon-pdf-field { padding: 2px 3px; overflow: auto; }
+.axon-pdf-field[type=checkbox], .axon-pdf-field[type=radio] { appearance: none; padding: 0; display: block; cursor: pointer; background-position: center; background-repeat: no-repeat; background-size: 80%; }
+.axon-pdf-field[type=radio] { border-radius: 50%; }
+.axon-pdf-field[type=checkbox]:checked { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23111' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E"); }
+.axon-pdf-field[type=radio]:checked { background-image: radial-gradient(circle, #111 0 32%, transparent 36%); background-size: 100%; }
+.axon-pdf-layer.capture .axon-pdf-field { pointer-events: none; }
+.axon-pdf-panel-tools { display: flex; gap: 2px; align-items: center; }
+.axon-pdf-panel-tools .lucide-icon { width: 15px; height: 15px; }
+.axon-pdf-dialog { position: absolute; inset: 0; z-index: 45; display: grid; place-items: center; padding: 12px; background: #0006; }
+.axon-pdf-dialog[hidden] { display: none; }
+.axon-pdf-dialog-box { width: min(560px, 100%); max-height: 100%; overflow: auto; padding: 14px 16px 16px; background: var(--bg-elevated); color: var(--text); border: 1px solid var(--border); border-radius: 12px; box-shadow: 0 20px 48px #0006; display: flex; flex-direction: column; gap: 10px; }
+.axon-pdf-dialog-head { display: flex; align-items: center; justify-content: space-between; font-size: 1rem; }
+.axon-pdf-dialog-box h4 { margin: 4px 0 0; font-size: .74rem; text-transform: uppercase; letter-spacing: .04em; color: var(--text-dim); }
+.axon-pdf-dialog-hint { margin: 0; color: var(--text-dim); font-size: .8rem; }
+.axon-pdf-stamp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.axon-pdf-stamp-choice { padding: 10px 6px; border: 3px solid; border-radius: 10px; background: #fff; font: 800 .95rem Helvetica, Arial, sans-serif; letter-spacing: .04em; cursor: pointer; }
+.axon-pdf-stamp-choice:hover, .axon-pdf-stamp-choice:focus-visible { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 40%, transparent); outline: none; }
+.axon-pdf-sig-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.axon-pdf-sig { position: relative; }
+.axon-pdf-sig-use { display: grid; place-items: center; width: 160px; height: 70px; padding: 6px; border: 1px solid var(--border); border-radius: 8px; background: #fff; cursor: pointer; }
+.axon-pdf-sig-use:hover, .axon-pdf-sig-use:focus-visible { border-color: var(--accent); }
+.axon-pdf-sig-use img { max-width: 100%; max-height: 100%; }
+.axon-pdf-sig-del { position: absolute; top: -6px; right: -6px; width: 22px; height: 22px; border-radius: 50%; background: var(--bg-elevated); border: 1px solid var(--border); }
+.axon-pdf-sig-del .lucide-icon { width: 12px; height: 12px; }
+.axon-pdf-sig-pane { display: flex; flex-direction: column; gap: 8px; }
+.axon-pdf-pad { width: 100%; aspect-ratio: 3; background: #fff; border: 1px dashed var(--border-strong); border-radius: 8px; touch-action: none; cursor: crosshair; }
+.axon-pdf-sig-name { min-height: 34px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-input, var(--bg)); color: var(--text); padding: 4px 8px; }
+.axon-pdf-sig-preview { min-height: 80px; display: flex; align-items: center; padding: 0 12px; background: #fff; border-radius: 8px; color: #1b2f73; font: italic 2.4rem "Segoe Script", "Brush Script MT", "Snell Roundhand", cursive; overflow: hidden; white-space: nowrap; }
+.axon-pdf-sig-img { max-height: 120px; max-width: 100%; align-self: flex-start; background: #fff; }
+.axon-pdf-sig-img:not([src]) { display: none; }
+.axon-pdf-upload { align-self: flex-start; cursor: pointer; }
+
+/* Page organiser */
+.axon-org { position: absolute; inset: 0; z-index: 42; display: flex; flex-direction: column; background: var(--bg-canvas); }
+.axon-org-bar, .axon-org-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 10px; background: var(--bg-elevated); flex-shrink: 0; }
+.axon-org-bar { border-bottom: 1px solid var(--border); }
+.axon-org-foot { border-top: 1px solid var(--border); justify-content: flex-end; }
+.axon-org-title { margin-right: 6px; font-size: .92rem; }
+.axon-org-btn { display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 4px 8px; font-size: .8rem; }
+.axon-org-btn .lucide-icon { width: 15px; height: 15px; }
+.axon-org-btn:disabled { opacity: .45; cursor: default; }
+.axon-org-info { margin-right: auto; font-size: .8rem; color: var(--text-dim); }
+.axon-org-grid { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 16px; display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 16px; align-content: start; }
+.axon-org-card { position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 8px 8px; border: 2px solid transparent; border-radius: 10px; cursor: grab; user-select: none; outline: none; }
+.axon-org-card:hover { background: var(--bg-hover); }
+.axon-org-card:focus-visible { border-color: var(--border-strong); }
+.axon-org-card.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.axon-org-card.dragging { opacity: .35; }
+.axon-org-card.drop-before::before, .axon-org-card.drop-after::after { content: ''; position: absolute; top: 6px; bottom: 6px; width: 4px; border-radius: 2px; background: var(--accent); }
+.axon-org-card.drop-before::before { left: -10px; }
+.axon-org-card.drop-after::after { right: -10px; }
+.axon-org-frame { display: grid; place-items: center; width: 160px; min-height: 40px; }
+.axon-org-sheet { background: #fff; box-shadow: 0 2px 8px #0003; transition: transform .15s; }
+.axon-org-sheet canvas { display: block; width: 100%; height: 100%; }
+.axon-org-card.extra .axon-org-sheet { box-shadow: 0 0 0 2px #e8730c, 0 2px 8px #0003; }
+.axon-org-num { font-size: .8rem; font-weight: 600; }
+.axon-org-src { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .7rem; color: var(--text-dim); }
+@media (max-width: 640px) { .axon-org-btn span { display: none; } .axon-org-grid { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); padding: 10px; gap: 10px; } .axon-org-frame { width: 120px; } }

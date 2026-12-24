@@ -1,6 +1,17 @@
 import { expect, test } from 'bun:test';
 import { Hono } from 'hono';
 import { boundedRequestBody, requestBodyLimit } from './request-body';
+import { captureRequestPeer, requestPeer } from './request-peer';
+
+test('retains the real peer after bounded body reconstruction on Bun', async () => {
+  const app = new Hono(); app.use('*', captureRequestPeer); app.use('*', boundedRequestBody);
+  app.post('/axon-analytics/event', async c => c.json({peer:requestPeer(c), body:await c.req.text()}));
+  const server = Bun.serve({hostname:'127.0.0.1',port:0,fetch:app.fetch});
+  try {
+    const response = await fetch(`http://127.0.0.1:${server.port}/axon-analytics/event`,{method:'POST',body:'fixture'});
+    expect(await response.json()).toEqual({peer:'127.0.0.1',body:'fixture'});
+  } finally { server.stop(true); }
+});
 
 test('streamed control bodies are capped in bytes before any handler buffers or parses them', async () => {
   const app = new Hono(); let handled = 0, cancelled = false, chunks = 0;
@@ -26,6 +37,8 @@ test('public shares and pairing have small limits; chunked uploads remain stream
   const app = new Hono(); let sameBody = false;
   const stream = new ReadableStream({ start(c) { c.enqueue(new Uint8Array([1, 2, 3])); c.close(); } });
   app.use('*', boundedRequestBody);
+  expect(requestBodyLimit('/api/files/upload-batch', 'PUT')).toBeNull();
+  expect(requestBodyLimit('/api/files/upload-batch', 'POST')).toBe(8 * 1024 * 1024);
   app.put('/api/files/upload/id', c => { sameBody = c.req.raw.body === stream; return c.body(c.req.raw.body); });
   const response = await app.request('/api/files/upload/id', { method: 'PUT', body: stream });
   expect(sameBody).toBe(true); expect([...new Uint8Array(await response.arrayBuffer())]).toEqual([1, 2, 3]);

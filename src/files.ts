@@ -75,14 +75,14 @@ async function assertWritable(hostPath: string): Promise<void> {
 // so bytes are streamed through stdin of a host-side `cat > dest` (nsenter).
 // Command-line payloads hit the 128KB MAX_ARG_STRLEN limit well under
 // upload sizes, so base64 argv chunks are not an option.
-async function writeHostFile(hostPath:string,buf:Buffer,revision:string):Promise<{ok:boolean;error?:string;conflict?:boolean;revision?:string}> {
+export async function writeHostFile(hostPath:string,buf:Buffer,revision:string,extra:{limit?:number;sha?:string;append?:boolean;baseSize?:number;newMode?:number}={}):Promise<{ok:boolean;error?:string;conflict?:boolean;revision?:string;sha?:string;size?:number}> {
   try{
     const script=await readFile(new URL('./storage/edit-host.py',import.meta.url),'utf8');
-    const proc=hostSpawnInteractive(`python3 -c ${shq(script)} ${shq(JSON.stringify({path:hostPath,revision,size:buf.length}))}`,{user:WRITE_USER});
+    const proc=hostSpawnInteractive(`python3 -c ${shq(script)} ${shq(JSON.stringify({path:hostPath,revision,size:buf.length,...extra}))}`,{user:WRITE_USER});
     const input=proc.stdin as {write(d:Uint8Array):number|Promise<number>;flush():number|Promise<number>;end():void};
     // edit-host.py serializes writers with flock(LOCK_EX): a stuck worker would
     // otherwise queue every later save behind it forever. Kill on a bound.
-    const timer=setTimeout(()=>killHostProc(proc),60_000);
+    const timer=setTimeout(()=>killHostProc(proc),extra.limit?180_000:60_000);
     try{
       const result=new Response(proc.stdout as ReadableStream<Uint8Array>).text(),errors=new Response(proc.stderr as ReadableStream<Uint8Array>).text();
       try{
@@ -754,6 +754,42 @@ export function registerFilesRoutes(app: Hono, operations?: FileOperations, tran
     recordEvent(agentDoc?'agent':'file', `${agentDoc?'Documento de agente editado':'Archivo editado'}: ${name}`, r.path,
       { section: 'files', params: { path: path.posix.dirname(r.path), item: path.posix.basename(r.path), edit: '1' } });
     return c.json({ ok: true, path: r.path, size: buf.length,revision:res.revision });
+  });
+
+  const pdfSaveEvents=new Map<string,number>();
+  // ---------- Save an annotated PDF ----------
+  // The viewer appends an incremental update to the exact bytes it opened and
+  // sends the whole file. The write only lands if the file on disk still has
+  // the SHA-256 the viewer started from, so a concurrent change is never lost.
+  // mode=append (default for annotations): body is only the incremental update;
+  //   the file must still be X-Axon-Base-Size bytes with SHA X-Axon-Base-Sha.
+  // mode=full: body is the whole rewritten PDF (page organisation).
+  // mode=new: body is a new PDF; the destination must not exist yet.
+  app.post('/api/files/pdf-save', async (c) => {
+    if(operations)transferActor(c);
+    const mode=c.req.query('mode')||'full', MAX=120*1024*1024;
+    if(!['append','full','new'].includes(mode))return c.json({ok:false,error:'Modo de guardado inválido'},400);
+    if(Number(c.req.header('content-length')||0)>MAX)return c.json({ok:false,error:mode==='append'?'Los cambios superan 120 MB':'El PDF resultante supera 120 MB: no se puede guardar desde el navegador'},413);
+    const r = await resolveAllowed(c.req.query('path'));
+    if (!r.path) return c.json({ ok: false, error: r.error }, (r.status ?? 403) as 403);
+    if(!/\.pdf$/i.test(r.path))return c.json({ok:false,error:'Sólo se pueden guardar archivos PDF'},400);
+    const sha=c.req.header('x-axon-base-sha')||'', baseSize=Number(c.req.header('x-axon-base-size'));
+    if(mode!=='new'&&!/^[a-f0-9]{64}$/.test(sha))return c.json({ok:false,error:'Falta la versión del PDF de origen'},400);
+    if(mode==='append'&&!(Number.isSafeInteger(baseSize)&&baseSize>0))return c.json({ok:false,error:'Falta el tamaño del PDF de origen'},400);
+    const buf=Buffer.from(await c.req.arrayBuffer());
+    if(buf.length>MAX)return c.json({ok:false,error:'El contenido supera 120 MB'},413);
+    if(mode!=='append'&&buf.subarray(0,1024).indexOf('%PDF-')<0)return c.json({ok:false,error:'El contenido enviado no es un PDF'},400);
+    if(mode==='append'&&!buf.subarray(Math.max(0,buf.length-64)).toString('latin1').includes('%%EOF'))return c.json({ok:false,error:'La actualización del PDF está incompleta'},400);
+    await assertWritable(r.path);
+    const res=mode==='append'?await writeHostFile(r.path,buf,'',{limit:MAX,sha,append:true,baseSize})
+      :mode==='new'?await writeHostFile(r.path,buf,'missing',{limit:MAX,newMode:0o644})
+      :await writeHostFile(r.path,buf,'',{limit:MAX,sha});
+    if(!res.ok)return c.json({ok:false,conflict:!!res.conflict,error:res.conflict?(mode==='new'?'Ya existe un archivo con ese nombre':'El PDF cambió en el disco desde que lo abriste. Recargalo para no pisar esos cambios; tus cambios sin guardar siguen en pantalla.'):res.error},res.conflict?409:500);
+    // Autosave runs every few seconds while annotating: log once per stretch.
+    const last=pdfSaveEvents.get(r.path)||0;if(mode!=='append'||Date.now()-last>10*60_000){pdfSaveEvents.set(r.path,Date.now());
+    recordEvent('file',`${mode==='new'?'PDF creado':mode==='full'?'Páginas reorganizadas':'Anotaciones guardadas'}: ${path.posix.basename(r.path)}`,r.path,
+      { section: 'files', params: { path: path.posix.dirname(r.path), item: path.posix.basename(r.path) } });}
+    return c.json({ok:true,path:r.path,size:res.size??buf.length,sha:res.sha});
   });
 
   // ---------- Mkdir ----------

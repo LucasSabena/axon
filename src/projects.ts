@@ -74,7 +74,7 @@ export async function detectProjectsOnDisk(): Promise<Project[]> {
 
 export function getProjectScanDirs(){return configRef?.settings.scanDirs||[];}
 async function scanDir(dir: string, found: Project[], depth: number,budget:{visited:Set<string>;entries:number;deadline:number}) {
-  if(depth>4||budget.entries>=20_000||Date.now()>budget.deadline)return;
+  if(depth>7||budget.entries>=20_000||Date.now()>budget.deadline)return;
   let info;try{info=await lstat(hostToContainer(dir));}catch{return;}
   if(!info.isDirectory()||info.isSymbolicLink())return;
   const key=info.dev+':'+info.ino;if(budget.visited.has(key))return;budget.visited.add(key);

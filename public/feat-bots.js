@@ -1,6 +1,7 @@
-/* AXON — feature: Bots (OpenBot)
- * Estado, acceso (login y QR del celular), agentes y consumo, acciones y logs de la
- * instancia de OpenBot que corre en Docker en el servidor.
+/* AXON — IA → Bots → OpenBot
+ * Estado, acceso (login y QR del celular), bots y consumo, acciones y logs de la
+ * instancia de OpenBot que corre en Docker en el servidor. Se monta dentro de IA
+ * (feat-ia.js); las pestañas extra se registran en window.AxonBots.tabs.
  * Reusa los globales de app.js: $, $$, api, esc, icon, toast, errToast, confirmDialog, refreshIcons, relTime.
  */
 (() => {
@@ -17,6 +18,11 @@
   const REG = (window.AxonBots ||= { tabs: [] });
   const TAB_KEY = 'axon:bots-tab';
   let tab = (() => { try { return localStorage.getItem(TAB_KEY) || 'summary'; } catch { return 'summary'; } })();
+  // Mismo orden de pestañas que MausBot: cada programa muestra las que tiene.
+  const INTERNAL = { summary: { label: 'Resumen', icon: 'layout-dashboard' }, access: { label: 'Acceso', icon: 'smartphone' }, logs: { label: 'Registro', icon: 'scroll-text' } };
+  const ORDER = ['summary', 'agents', 'providers', 'web', 'access', 'doctor', 'logs'];
+  const isInternal = (id) => Object.hasOwn(INTERNAL, id);
+  let root = null, ctx = null;
   let job = null, jobTimer = null, jobDone = null;
   let status = null, usage = null, period = '7', logSource = 'openbot', logText = '', timer = null, ticket = 0;
   let loginStage = 'idle', loginEmail = '', loginMsg = '', qr = null, qrTimer = null, qrLeft = 0, busy = false, active = false;
@@ -25,41 +31,23 @@
   const saveEmail = (v) => { try { localStorage.setItem('axon:openbot-email', v); } catch { /* sin storage */ } };
 
   // ---------- DOM ----------
-  function ensureDom() {
-    if ($('#tab-bots')) return;
-    const nav = $('.sidebar-nav'), anchor = $('#sidebar-settings');
-    if (nav && anchor) {
-      const btn = document.createElement('button');
-      btn.className = 'nav-item tab-btn'; btn.dataset.tab = 'bots';
-      btn.innerHTML = `${icon('messages-square')}<span class="nav-label">Bots</span><span class="nav-count nav-alert hidden" id="nav-count-bots"></span>`;
-      nav.insertBefore(btn, anchor);
-      btn.addEventListener('click', () => window.activateAxonSection('bots', false));
-    }
-    const main = $('main.content'); if (!main) return;
-    const sec = document.createElement('section'); sec.id = 'tab-bots'; sec.className = 'tab-content';
-    sec.innerHTML = (`
-      <div class="section-header">
-        <h2>Bots</h2>
-        <div class="section-actions"><span class="last-updated" id="bots-updated"></span>
-          <button id="bots-refresh" class="btn-secondary" title="Actualizar">${icon('refresh-cw')}</button></div>
-      </div>
-      <p class="listener-note">OpenBot corre en Docker en este servidor. Desde acá ves su estado, abrís la sesión, conectás el celular, manejás proveedores y cuentas web, y arreglás problemas.</p>
+  function mount(el, context) {
+    root = el; ctx = context;
+    el.innerHTML = (`
       <div id="bots-job" class="bots-job hidden" role="status" aria-live="polite"></div>
-      <div id="bots-tabs" class="bots-tabs" role="tablist" aria-label="Secciones de Bots"></div>
+      <div id="bots-tabs" class="bots-tabs" role="tablist" aria-label="Secciones de OpenBot"></div>
       <div id="bots-body" class="bots-body"></div>`);
-    main.append(sec);
-    sec.querySelector('#bots-refresh').addEventListener('click', () => refreshAll(true));
-    sec.addEventListener('click', onClick);
-    sec.addEventListener('submit', onSubmit);
-    sec.addEventListener('change', (ev) => { const mod = tab !== 'summary' ? modFor(tab) : null; if (mod?.onChange) mod.onChange(ev); });
+    el.addEventListener('click', onClick);
+    el.addEventListener('submit', onSubmit);
+    el.addEventListener('change', (ev) => { const mod = modFor(tab); if (mod?.onChange) mod.onChange(ev); });
   }
 
   // ---------- datos ----------
   async function loadStatus() {
     try { status = await api('/api/openbot/status'); status.error = null; }
     catch (e) { status = status ? { ...status, error: e.message || 'Sin conexión' } : { ok: false, error: e.message || 'Sin conexión' }; }
-    const nav = $('#nav-count-bots');
-    if (nav) { const bad = status?.container && (!status.container.exists || status.container.state !== 'running' || (status.status && !status.status.signedIn)); nav.classList.toggle('hidden', !bad); nav.textContent = bad ? '!' : ''; }
+    const [tone, label] = stateView();
+    ctx?.status({ tone, label });
   }
   async function loadUsage() {
     try { usage = await api('/api/openbot/usage?period=' + period); }
@@ -69,29 +57,40 @@
     try { logText = (await api('/api/openbot/logs?source=' + logSource)).text || ''; }
     catch (e) { logText = 'No se pudo leer el log: ' + (e.message || ''); }
   }
-  const modFor = (id) => REG.tabs.find((t) => t.id === id);
+  const modFor = (id) => (isInternal(id) ? null : REG.tabs.find((t) => t.id === id));
+  const allTabs = () => [...Object.entries(INTERNAL).map(([id, t]) => ({ id, ...t })), ...REG.tabs].sort((a, b) => ORDER.indexOf(a.id) - ORDER.indexOf(b.id));
   async function refreshAll(force = false) {
     const mine = ++ticket;
-    const mod = tab !== 'summary' ? modFor(tab) : null;
+    const mod = modFor(tab);
     if (force || (!status && !mod)) paintLoading();
     if (mod) { paintTabs(); const b = $('#bots-body'); if (b && (force || !mod.loaded)) b.innerHTML = AxonUI.skeleton('Cargando', 3); await Promise.all([loadStatus(), mod.load(force).catch(() => {})]); mod.loaded = true; }
-    else await Promise.all([loadStatus(), loadUsage()]);
-    if (mine !== ticket) return;
+    else if (tab === 'logs') await Promise.all([loadStatus(), (force || !logText) ? loadLogs() : null]);
+    else if (tab === 'access') await loadStatus();
+    else await Promise.all([loadStatus(), (force || !usage) ? loadUsage() : null]);
+    if (mine !== ticket || !active) return;
     paint();
-    const stamp = $('#bots-updated'); if (stamp) stamp.textContent = 'Actualizado ' + new Date().toLocaleTimeString('es-AR', { hour12: false });
+    ctx?.stamp('Actualizado ' + new Date().toLocaleTimeString('es-AR', { hour12: false }));
   }
   function poll() { clearInterval(timer); timer = setInterval(async () => { if (!active || document.hidden || busy) return; await loadStatus(); if (tab === 'summary' && loginStage === 'idle') paintStatusOnly(); }, 15000); }
-  async function restore() { active = true; ensureDom(); poll(); await refreshAll(); resumeJob(); }
+  async function enter(params = {}) {
+    const want = params.tab && allTabs().some((t) => t.id === params.tab) ? params.tab : tab;
+    tab = allTabs().some((t) => t.id === want) ? want : 'summary';
+    try { localStorage.setItem(TAB_KEY, tab); } catch { /* sin storage */ }
+    active = true; poll();
+    // Lo último que se vio queda en pantalla mientras se actualiza.
+    if (status) paint();
+    await refreshAll(); resumeJob();
+  }
   function leave() { active = false; clearInterval(timer); stopQr(); }
   Object.assign(REG, { repaint: () => paint(), trackJob, guarded: (fn) => guarded(fn), refreshStatus: loadStatus, esc: (v) => esc(v), when, fmt, compact, usd, isBusy: () => busy });
 
   // ---------- render ----------
-  function paintLoading() { const b = $('#bots-body'); if (b && !status?.ok) b.innerHTML = AxonUI.skeleton('Leyendo OpenBot', 4); }
+  function paintLoading() { const b = $('#bots-body'); if (b && !status?.ok) { paintTabs(); b.innerHTML = AxonUI.skeleton('Leyendo OpenBot', 4); } }
   function stateView() {
     const c = status?.container, s = status?.status;
     if (!status?.ok) return ['danger', 'Sin datos', status?.error || 'No se pudo leer el estado'];
-    if (!c?.exists) return ['danger', 'No existe', 'El contenedor de OpenBot no está creado'];
-    if (c.state !== 'running') return [status.manualStop ? 'warn' : 'danger', status.manualStop ? 'Detenido' : 'Caído', status.manualStop ? 'Lo detuviste a mano' : 'El vigilante lo levanta solo en unos minutos'];
+    if (!c?.exists) return ['idle', 'Sin instalar', 'Desde Desinstalar podés revisar si quedaron datos en el host.'];
+    if (c.state !== 'running') return [status.manualStop ? 'idle' : 'danger', status.manualStop ? 'Detenido' : 'Caído', status.manualStop ? 'Lo detuviste a mano' : 'El vigilante lo levanta solo en unos minutos'];
     if (c.health && c.health !== 'healthy') return ['warn', 'Arrancando', 'Verificando salud…'];
     if (!s?.signedIn) return ['warn', 'Sin sesión', 'Iniciá sesión para usarlo desde el celular'];
     return ['ok', 'Funcionando', 'Sesión abierta y servidor en línea'];
@@ -141,6 +140,7 @@
       ${loginMsg ? `<p class="bots-note is-warn">${esc(loginMsg)}</p>` : ''}</article>`;
   }
   function actionsCard() {
+    if (!status?.container?.exists) return '';
     const running = status?.container?.state === 'running';
     const b = (act, ic, label, cls = 'btn-secondary') => `<button class="${cls}" data-act="${act}" ${busy ? 'disabled' : ''}>${icon(ic)} ${label}</button>`;
     return `<article class="bots-card"><header><h3>Acciones</h3></header><div class="bots-actions wrap">
@@ -202,17 +202,26 @@
       <td class="num">${cost(a.pricedRequests, a.freeRequests === a.pricedRequests, a.usd)}</td>
       <td>${a.lastActivity ? esc(when(a.lastActivity)) : '—'}</td></tr>`;
     }).join('');
-    return `<article class="bots-card bots-wide"><header><h3>Agentes <small>${usage.agents.length}</small></h3></header>
+    return `<article class="bots-card bots-wide"><header><h3>Bots <small>${usage.agents.length}</small></h3></header>
       ${rows ? `<div class="bots-tablewrap"><table class="bots-table"><thead><tr><th>Agente</th><th>Modelo</th><th class="num">Tokens por modelo</th><th class="num">Turnos</th><th class="num">Costo equiv.</th><th>Última actividad</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="bots-dim">OpenBot no tiene agentes.</p>'}
-      <p class="bots-hint">Para ver el detalle de un agente (skills, rutinas, memoria) usá la pestaña <strong>Agentes</strong>.</p></article>`;
+      <p class="bots-hint">Para ver el detalle de un bot (skills, rutinas, memoria) usá la pestaña <strong>Bots</strong>.</p></article>`;
   }
   function logsCard() {
     return `<article class="bots-card bots-wide"><header><h3>Registros</h3><div class="bots-seg" role="group" aria-label="Fuente del registro">${LOGS.map(([v, l]) => `<button type="button" class="${v === logSource ? 'is-on' : ''}" data-log="${v}" aria-pressed="${v === logSource}">${l}</button>`).join('')}</div></header>
       ${logText ? `<pre class="bots-log" tabindex="0">${esc(logText)}</pre>` : '<div class="bots-actions"><button class="btn-secondary" data-act="logs">Cargar registro</button></div>'}</article>`;
   }
+  function accessInfoCard() {
+    const s = status?.status || {};
+    return `<article class="bots-card"><header><h3>Cómo se entra</h3></header>
+      <dl class="bots-facts">
+        <div class="bots-kv"><dt>Cuenta</dt><dd>${s.account ? esc(s.account) : '<span class="bots-dim">sin sesión</span>'}</dd></div>
+        <div class="bots-kv"><dt>Servidor</dt><dd>${s.online ? 'En línea' : esc(s.server || '—')}</dd></div>
+      </dl>
+      <p class="bots-hint" style="margin-top:12px">La sesión de OpenBot se abre con un código que llega por email. El celular se conecta con un QR de un solo uso que vence a los pocos minutos.</p></article>`;
+  }
   function paintTabs() {
     const el = $('#bots-tabs'); if (!el) return;
-    const all = [{ id: 'summary', label: 'Resumen', icon: 'layout-dashboard' }, ...REG.tabs];
+    const all = allTabs();
     if (!all.some((t) => t.id === tab)) tab = 'summary';
     const prev = el.scrollLeft;
     el.innerHTML = all.map((t) => { const n = t.badge?.(); return `<button type="button" role="tab" class="bots-tab ${t.id === tab ? 'is-on' : ''}" data-tab-go="${esc(t.id)}" aria-selected="${t.id === tab}">${icon(t.icon || 'circle')}<span>${esc(t.label)}</span>${n ? `<em class="bots-tab-badge">${esc(String(n))}</em>` : ''}</button>`; }).join('');
@@ -222,9 +231,12 @@
     const b = $('#bots-body'); if (!b) return;
     paintTabs();
     const keep = { logs: $('.bots-log')?.scrollTop, y: $('main.content')?.scrollTop };
-    const mod = tab !== 'summary' ? modFor(tab) : null;
+    const mod = modFor(tab);
+    const signedIn = !!status?.status?.signedIn;
     if (mod) b.innerHTML = mod.render({ busy });
-    else b.innerHTML = (`<div class="bots-grid">${statusCard()}<div class="bots-col">${accessCard()}${actionsCard()}</div>${usageCard()}${agentsCard()}${logsCard()}</div>`);
+    else if (tab === 'access') b.innerHTML = `<div class="bots-grid">${accessCard()}${accessInfoCard()}</div>`;
+    else if (tab === 'logs') b.innerHTML = `<div class="bots-grid">${logsCard()}</div>`;
+    else b.innerHTML = (`<div class="bots-grid">${statusCard()}<div class="bots-col">${signedIn ? '' : accessCard()}${actionsCard()}</div>${usageCard()}${agentsCard()}</div>`);
     refreshIcons();
     const l = $('.bots-log'); if (l) l.scrollTop = keep.logs ?? l.scrollHeight;
   }
@@ -263,7 +275,8 @@
   async function onSubmit(ev) {
     const form = ev.target.closest('[data-form]'); if (!form) return; ev.preventDefault();
     const data = Object.fromEntries(new FormData(form));
-    if (tab !== 'summary') { const mod = modFor(tab); if (mod?.onSubmit) return mod.onSubmit(form.dataset.form, data, form); }
+    const mod = modFor(tab);
+    if (mod) { if (mod.onSubmit) return mod.onSubmit(form.dataset.form, data, form); return; }
     if (form.dataset.form === 'email') return guarded(async () => {
       loginEmail = String(data.email || '').trim(); saveEmail(loginEmail); loginMsg = '';
       const r = await api('/api/openbot/login/start', { method: 'POST', body: { email: loginEmail } });
@@ -279,9 +292,10 @@
   }
   async function onClick(ev) {
     const go = ev.target.closest('[data-tab-go]');
-    if (go) { tab = go.dataset.tabGo; try { localStorage.setItem(TAB_KEY, tab); } catch { /* sin storage */ } stopQr(); qr = null; return refreshAll(); }
+    if (go) { tab = go.dataset.tabGo; try { localStorage.setItem(TAB_KEY, tab); } catch { /* sin storage */ } stopQr(); qr = null; ctx?.changed(); return refreshAll(); }
     if (ev.target.closest('[data-act="job-close"]')) { job = null; paintJob(); return; }
-    if (tab !== 'summary') { const mod = modFor(tab); if (mod?.onClick && (await mod.onClick(ev))) return; return; }
+    const mod = modFor(tab);
+    if (mod) { if (mod.onClick) await mod.onClick(ev); return; }
     const met = ev.target.closest('[data-metric]'); if (met) { metric = met.dataset.metric; return paint(); }
     const per = ev.target.closest('[data-period]'); if (per) { period = per.dataset.period; await loadUsage(); return paint(); }
     const src = ev.target.closest('[data-log]'); if (src) { logSource = src.dataset.log; logText = ''; paint(); await loadLogs(); return paint(); }
@@ -309,10 +323,12 @@
     });
   }
 
-  document.addEventListener('axon:authenticated', () => { ensureDom(); });
-  document.addEventListener('axon:section', (e) => { if (e.detail !== 'bots') leave(); else if (!active) { active = true; poll(); if (!window.AxonNavigation) restore(); } });
   document.addEventListener('axon:session-expired', leave);
-  ensureDom();
-  window.AxonPages ||= {};
-  window.AxonPages.bots = { restore, leave, params: () => ({}) };
+  async function peek() { await loadStatus(); const [tone, label] = stateView(); return { tone, label }; }
+  (window.AxonIA ||= { programs: [] }).programs.push({
+    id: 'openbot', name: 'OpenBot', logo: '/icons/openbot.png', order: 1,
+    mount, enter, leave, peek,
+    params: () => ({ tab }),
+    refresh: () => refreshAll(true),
+  });
 })();

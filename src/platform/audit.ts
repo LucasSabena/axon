@@ -13,6 +13,9 @@ export function auditMutations(store: PlatformStore, projectFor?: (pathname: str
     const actor = c.get('user');
     if (!actor) return next();
     let resource = pathname;
+    // One receipt per packet of uploaded files, naming the destination folder.
+    const target = pathname === '/api/files/upload-batch' ? c.req.query('path') : undefined;
+    if (target && path.isAbsolute(target) && target.length<=4096 && !/[\u0000-\u001f]/.test(target)) resource = target;
     const size=Number(c.req.header('content-length') || 0);
     if (/^\/api\/files\/(write|create|mkdir|rename|copy|trash|restore)$/.test(pathname) && size>0 && size<=1_000_000 && c.req.header('content-type')?.includes('application/json')) {
       try {

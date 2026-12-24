@@ -57,6 +57,12 @@
 .upd-gbar i.err { background: var(--danger); }
 
 .upd-list { max-height: min(320px, 42vh); overflow-y: auto; padding: 6px 6px; overscroll-behavior: contain; }
+.upd-list:empty { display: none; }
+.upd-more { padding: 0 14px 8px; color: var(--text-faint); font-family: var(--font-mono); font-size: 0.7rem; }
+/* Preparando: todavía no hay porcentaje, la barra se desplaza. */
+#axon-updock.is-preparing .upd-gbar { margin-bottom: 10px; }
+#axon-updock.is-preparing .upd-gbar i { width: 35%; animation: upd-slide 1.2s ease-in-out infinite; }
+@keyframes upd-slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
 .upd-item {
   display: grid; grid-template-columns: auto 1fr auto auto; gap: 0 10px; align-items: center;
   padding: 7px 8px; border-radius: var(--radius-sm);
@@ -117,5 +123,6 @@ body:has(#sw-update-bar) #axon-updock { bottom: 74px; }
 
 @media (prefers-reduced-motion: reduce) {
   .upd-spin { animation: none; }
+  #axon-updock.is-preparing .upd-gbar i { animation: none; width: 100%; opacity: .5; }
   .upd-item-bar i, .upd-gbar i, .upd-pill-bar i { transition: none; }
 }

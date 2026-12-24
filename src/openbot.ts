@@ -2,10 +2,10 @@ import type { Hono } from 'hono';
 import { hostExec, hostSpawnDetached, hostSpawnInteractive, killHostProc } from './host';
 import { body, only, protect } from './storage/http';
 import { MaintenanceError } from './storage/types';
-import { CONTAINER, DIR, clean, currentJob, heavyBusy, jobRunning, lastLines, q, safeJson, sleep, startJob, stripAnsi } from './openbot-shared';
+import { DIR, LIST_BACKUPS, SERVICE, SERVICE_STATE_CMD, botCli, clean, currentJob, heavyBusy, jobRunning, lastLines, q, safeJson, sleep, startJob, stripAnsi, svc } from './openbot-shared';
 
-/* "Bots": gestión de la instancia de OpenBot que corre en Docker en el host.
- * Todo pasa por comandos fijos del host (docker / scripts de ~/openbot-server);
+/* "Bots": gestión de OpenBot, instalado directo en el host como servicio de systemd (openbot.service).
+ * Todo pasa por comandos fijos del host (systemctl, el comando `openbot`, scripts de ~/openbot-server);
  * ninguna entrada del navegador se interpola en un shell sin validar y citar. */
 
 export { stripAnsi } from './openbot-shared';
@@ -105,7 +105,7 @@ async function waitFor(s: LoginSession, test: () => boolean, ms: number) {
 export async function loginStart(email: string) {
   endLogin();
   // El CLI exige una terminal real ("Run openbot login in a terminal"): `script` le da un pty.
-  const inner = `docker exec -it ${CONTAINER} openbot login ${q(email)}`;
+  const inner = botCli(`login ${q(email)}`);
   const child = hostSpawnInteractive(`script -qfec ${q(inner)} /dev/null`, { user: 'user' });
   const s: LoginSession = { child, email, output: '', exited: false, exitCode: null, startedAt: Date.now(), timer: setTimeout(endLogin, LOGIN_TTL) };
   login = s;
@@ -159,16 +159,16 @@ export async function runAction(action: Action) {
   const done = () => { if (busy?.action === action) busy = null; };
   try {
     if (action === 'restart') {
-      const r = await hostExec(`cd ${DIR} && rm -f state/manual-stop; docker restart -t 60 ${CONTAINER}`, { user: 'user', timeoutMs: 100_000 });
+      const r = await hostExec(`cd ${DIR} && rm -f state/manual-stop; ${svc('restart')}`, { user: 'user', timeoutMs: 100_000 });
       done(); return { ok: r.ok, message: r.ok ? 'OpenBot reiniciado' : 'No se pudo reiniciar' };
     }
     if (action === 'start') {
-      const r = await hostExec(`cd ${DIR} && rm -f state/manual-stop; docker start ${CONTAINER}`, { user: 'user', timeoutMs: 60_000 });
+      const r = await hostExec(`cd ${DIR} && rm -f state/manual-stop; ${svc('start')}`, { user: 'user', timeoutMs: 60_000 });
       done(); return { ok: r.ok, message: r.ok ? 'OpenBot iniciado' : 'No se pudo iniciar' };
     }
     if (action === 'stop') {
-      const r = await hostExec(`cd ${DIR} && mkdir -p state && touch state/manual-stop && docker stop -t 60 ${CONTAINER}`, { user: 'user', timeoutMs: 100_000 });
-      done(); return { ok: r.ok, message: r.ok ? 'OpenBot detenido. El vigilante no lo levanta hasta que lo inicies.' : 'No se pudo detener' };
+      const r = await hostExec(`cd ${DIR} && mkdir -p state && touch state/manual-stop && ${svc('stop')}`, { user: 'user', timeoutMs: 100_000 });
+      done(); return { ok: r.ok, message: r.ok ? 'OpenBot detenido. No vuelve a arrancar hasta que lo inicies (o se reinicie la máquina).' : 'No se pudo detener' };
     }
     // backup / update: largos y con el contenedor parado un rato; corren desacoplados con su propio log.
     const h = await home();
@@ -183,12 +183,12 @@ export async function runAction(action: Action) {
 
 // ---------------------------------------------------------------- estado
 const STATUS_CMD = [
-  `docker inspect ${CONTAINER} --format '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{.Config.Image}}|{{.State.StartedAt}}|{{.RestartCount}}' 2>/dev/null || echo 'missing'`,
-  `echo '@@STATUS'; timeout 20 docker exec ${CONTAINER} openbot status 2>&1`,
+  SERVICE_STATE_CMD,
+  `echo '@@STATUS'; timeout 20 ${botCli('status')} 2>&1`,
   `echo '@@UPDATE'; cat ${DIR}/state/update-status.json 2>/dev/null`,
   `echo '@@ALERTS'; tail -n 5 ${DIR}/state/alerts.ndjson 2>/dev/null`,
-  `echo '@@BACKUP'; ls -1d ${DIR}/backups/2* 2>/dev/null | tail -n 1; test -e ${DIR}/state/manual-stop && echo MANUAL_STOP`,
-  `echo '@@TIMER'; XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus systemctl --user list-timers openbot-update.timer --no-legend 2>/dev/null | head -n 1`,
+  `echo '@@BACKUP'; { ${LIST_BACKUPS}; } 2>/dev/null | tail -n 1; test -e ${DIR}/state/manual-stop && echo MANUAL_STOP`,
+  `echo '@@TIMER'; XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus systemctl --user list-timers openbot-safe-update.timer --no-legend 2>/dev/null | head -n 1`,
 ].join('; ');
 
 export function parseOverview(raw: string) {
@@ -238,10 +238,11 @@ export function registerOpenBot(app: Hono) {
   app.get('/api/openbot/logs', async (c) => {
     const which = c.req.query('source') || 'openbot';
     const sources: Record<string, string> = {
-      openbot: `docker logs --tail 200 ${CONTAINER} 2>&1 | grep -v -i -E 'dbus|object_proxy' | tail -n 150`,
-      update: `tail -n 120 ${DIR}/state/panel-update.log 2>/dev/null; echo '--- diario ---'; journalctl --user -u openbot-update.service -n 40 --no-pager 2>/dev/null | cat`,
+      openbot: `journalctl -u ${SERVICE} -n 400 -o cat --no-pager 2>&1 | grep -v -i -E 'dbus|object_proxy|xdg-desktop-portal|portal' | tail -n 150`,
+      update: `tail -n 120 ${DIR}/state/panel-update.log 2>/dev/null; echo '--- diario ---'; journalctl --user -u openbot-safe-update.service -n 40 --no-pager 2>/dev/null | cat; echo '--- descargas oficiales (openbot-update del sistema) ---'; journalctl -u openbot-update.service -u openbot-update-request.service -n 20 --no-pager -o cat 2>/dev/null | cat`,
       backup: `tail -n 80 ${DIR}/state/panel-backup.log 2>/dev/null`,
-      watchdog: `journalctl --user -u openbot-watchdog.service -n 60 --no-pager 2>/dev/null | cat`,
+      // El vigilante ahora es el de OpenBot (latido) más el reinicio automático de systemd.
+      watchdog: `journalctl -u ${SERVICE} --no-pager -o short-iso 2>/dev/null | grep -i -E 'watchdog|heartbeat|Main process exited|Scheduled restart|Started openbot|Stopped openbot|start-halt' | tail -n 60`,
     };
     if (!sources[which]) return c.json({ ok: false, error: 'Fuente no válida' }, 400);
     try {
@@ -253,7 +254,7 @@ export function registerOpenBot(app: Hono) {
   app.post('/api/openbot/mobile-connect', async (c) => {
     try {
       only(await body(c), []);
-      const r = await hostExec(`timeout 25 docker exec ${CONTAINER} openbot mobile-connect 2>&1`, { user: 'user', timeoutMs: 30_000 });
+      const r = await hostExec(`timeout 25 ${botCli('mobile-connect')} 2>&1`, { user: 'user', timeoutMs: 30_000 });
       const qr = parseQr(r.stdout);
       if (qr.length < 20) return c.json({ ok: false, error: lastLines(r.stdout) || 'OpenBot no mostró el código. ¿Hay sesión iniciada?' }, 409);
       return c.json({ ok: true, qr, expiresInSeconds: 120 });

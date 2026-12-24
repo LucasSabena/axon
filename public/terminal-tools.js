@@ -12,15 +12,15 @@
     }
     return rows;
   }
-  async function copy(text) {
-    if (!text) { root.toast?.('Seleccioná texto para copiar', 'error'); return; }
+  async function copy(text, { quiet = false } = {}) {
+    if (!text) { if (!quiet) root.toast?.('Seleccioná texto para copiar', 'error'); return; }
     try {
       if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
       else {
         const input = document.createElement('textarea'); input.value = text; input.style.position = 'fixed'; input.style.opacity = '0'; document.body.append(input); input.select();
         try { if (!document.execCommand('copy')) throw new Error('clipboard'); } finally { input.remove(); }
       }
-      root.toast?.('Copiado', 'ok');
+      if (!quiet) root.toast?.('Copiado', 'ok', '', 1500);
     } catch { root.toast?.('El navegador bloqueó el portapapeles. Seleccioná el texto y usá Ctrl/Cmd+C.', 'error'); }
   }
   function open(url) { try { if (['https:', 'http:'].includes(new URL(url).protocol)) window.open(url, '_blank', 'noopener,noreferrer'); } catch { /* invalid link */ } }
@@ -38,11 +38,14 @@
     frag.append(document.createTextNode(text.slice(offset))); pre.replaceChildren(frag); pre.dataset.logText = text;
     if (follow) pre.scrollTop = pre.scrollHeight;
   }
-  function attach(term, page) {
+  // opts.shortcut(e) → true when the host app consumed the key.
+  // opts.menu() → extra context-menu items.
+  function attach(term, page, opts = {}) {
     term.attachCustomKeyEventHandler(e => {
+      if (opts.shortcut?.(e)) { e.preventDefault(); return false; }
       const key = e.key.toLowerCase(), modifier = e.ctrlKey || e.metaKey;
       if (modifier && key === 'c' && (term.hasSelection() || e.shiftKey)) {
-        if (e.type === 'keydown') { e.preventDefault(); void copy(term.getSelection()); } return false;
+        if (e.type === 'keydown') { e.preventDefault(); void copy(term.getSelection()); term.clearSelection(); } return false;
       }
       // Leave native browser paste events in charge, avoiding double pastes.
       if (modifier && key === 'v') return false;
@@ -51,9 +54,10 @@
     page.addEventListener('contextmenu', e => {
       e.preventDefault();
       showCtxMenu([
-        { icon: 'copy', label: 'Copiar selección', run: () => copy(term.getSelection()) },
+        { icon: 'copy', label: 'Copiar selección', disabled: !term.hasSelection(), run: () => copy(term.getSelection()) },
         { icon: 'clipboard-paste', label: 'Pegar', run: () => paste(term) },
         { icon: 'text-select', label: 'Seleccionar todo', run: () => term.selectAll() },
+        ...(opts.menu?.() || []),
       ], e.clientX, e.clientY);
     });
     term.registerLinkProvider({ provideLinks(y, callback) {

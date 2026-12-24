@@ -1,3 +1,5 @@
+import { hostExec } from './host';
+
 // Units whose stop/restart/disable can take down the host, every container
 // (Axon included) or the only remote-access path. Shared by every systemctl
 // mutation endpoint so the protection can't drift per-route.
@@ -59,4 +61,21 @@ export function isCriticalUnit(unit: string): boolean {
   // prefix check would never see the alias.
   const name = unit.replace(/\.(service|socket|timer|scope|mount|target|slice|path|automount|swap|device)$/, '').split('@')[0];
   return CRITICAL_BASES.has(name) || CRITICAL_PREFIX.test(name);
+}
+export function isValidUnit(unit: string): boolean {
+  return /^[A-Za-z0-9](?:[A-Za-z0-9_.@:-]|\\x[\da-fA-F]{2})*\.(service|socket|timer|scope)$/.test(unit);
+}
+
+export function stopSystemdUnit(unit: string, scope: 'user' | 'system', disable = false, cgroup?: string) {
+  const command = scope === 'user' ? 'systemctl --user' : 'systemctl';
+  const runtime = scope === 'user' ? 'export XDG_RUNTIME_DIR=/run/user/$(id -u); ' : '';
+  const name = "'" + unit.replace(/'/g, "'\"'\"'") + "'";
+  // Confirm that this manager owns the observed unit before stopping it.
+  const expected = cgroup === undefined ? '' : "'" + cgroup.replace(/'/g, "'\"'\"'") + "'";
+  const guard = cgroup === undefined ? '' :
+    `group=$(${command} show --property=ControlGroup --value -- ${name}) || exit $?; ` +
+    `if [ "$group" != ${expected} ]; then echo 'La unidad cambió de grupo de control' >&2; exit 1; fi; `;
+  return hostExec(`${runtime}${guard}${command} ${disable ? 'disable --now' : 'stop'} -- ${name}`, {
+    user: scope === 'user' ? 'user' : 'root', timeoutMs: 25_000,
+  });
 }

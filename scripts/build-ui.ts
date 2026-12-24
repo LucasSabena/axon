@@ -7,6 +7,15 @@ if(!result.success){for(const log of result.logs)console.error(log);process.exit
 await mkdir('public/vendor/webawesome',{recursive:true});
 await cp('node_modules/@awesome.me/webawesome/dist/styles','public/vendor/webawesome/styles',{recursive:true});
 
+// Terminal engine: xterm.js 6 and its addons (UMD globals), locked by the
+// lockfile. Loaded only when a terminal or the log viewer opens.
+await cp('node_modules/@xterm/xterm/lib/xterm.js', 'public/vendor/xterm.js');
+await cp('node_modules/@xterm/xterm/css/xterm.css', 'public/vendor/xterm.css');
+for (const addon of ['fit', 'webgl', 'unicode11', 'search', 'clipboard']) {
+  await cp(`node_modules/@xterm/addon-${addon}/lib/addon-${addon}.js`, `public/vendor/xterm-addon-${addon}.js`);
+}
+await cp('node_modules/@xterm/xterm/LICENSE', 'public/vendor/xterm.LICENSE');
+
 // Ship the locked PDF engine, worker and optional font/image data locally.
 // They are not requested until a document is opened.
 await cp('node_modules/pdfjs-dist/build/pdf.min.mjs', 'public/vendor/pdf.js');
@@ -15,6 +24,9 @@ for (const folder of ['cmaps', 'standard_fonts', 'wasm', 'iccs']) {
   await cp('node_modules/pdfjs-dist/' + folder, 'public/vendor/pdf/' + folder, { recursive: true });
 }
 await cp('node_modules/pdfjs-dist/LICENSE', 'public/vendor/pdf/LICENSE');
+// pdf-lib serializes annotation objects; loaded only when annotations are saved.
+await cp('node_modules/pdf-lib/dist/pdf-lib.esm.min.js', 'public/vendor/pdf-lib.js');
+await cp('node_modules/pdf-lib/LICENSE.md', 'public/vendor/pdf-lib.LICENSE.md');
 
 // A shared standards-based Markdown parser, loaded only for Markdown readers.
 const markdown = await Bun.build({entrypoints:['public/markdown.source.js'],outdir:'public/vendor',naming:'markdown.js',target:'browser',minify:true});

@@ -8,7 +8,7 @@
   const day = (iso) => (iso ? new Date(iso).toLocaleString('es-AR', { hour12: false, dateStyle: 'short', timeStyle: 'short' }) : '—');
   const kb = (n) => (n > 1024 ? (n / 1024).toFixed(1) + ' KB' : n + ' B');
   const SKILL_TEMPLATE = (slug) => `---\nname: ${slug}\ndescription: Explicá en una frase cuándo debe usar esta skill el agente.\n---\n\n# ${slug}\n\nEscribí acá las instrucciones paso a paso.\n`;
-  const textarea = () => $('#tab-bots textarea[name=skill]');
+  const textarea = () => $('#ia-openbot textarea[name=skill]');
   /** Antes de repintar, rescata lo que se está escribiendo para no perderlo. */
   function sync() { const t = textarea(); if (t && skill && !skill.managed) skill.content = t.value; }
   const dirty = () => { sync(); return !!skill && !skill.managed && skill.content !== skill.original; };
@@ -32,8 +32,8 @@
   const RUN = { succeeded: ['ok', 'Exitosa'], failed: ['danger', 'Falló'], running: ['warn', 'En curso'], queued: ['warn', 'En cola'], skipped: ['warn', 'Omitida'], cancelled: ['warn', 'Cancelada'] };
 
   function rail() {
-    return `<nav class="bots-rail" aria-label="Agentes">${list.map((a) => `<button type="button" class="bots-rail-item ${a.id === selected ? 'is-on' : ''}" data-ag-pick="${esc(a.id)}">
-      <strong>${esc(a.name)}</strong><span>${esc(a.model || '')}</span><small>${esc(String(a.skillCount ?? 0))} skills · ${esc(String(a.activeRoutines))} rutinas · ${esc(String(a.memoryCount))} recuerdos</small></button>`).join('') || '<p class="bots-dim">OpenBot no tiene agentes.</p>'}</nav>`;
+    return `<nav class="bots-rail" aria-label="Bots de OpenBot">${list.map((a) => `<button type="button" class="bots-rail-item ${a.id === selected ? 'is-on' : ''}" data-ag-pick="${esc(a.id)}">
+      <strong>${esc(a.name)}</strong><span>${esc(a.model || '')}</span><small>${esc(String(a.skillCount ?? 0))} skills · ${esc(String(a.activeRoutines))} rutinas · ${esc(String(a.memoryCount))} recuerdos</small></button>`).join('') || '<p class="bots-dim">OpenBot no tiene bots.</p>'}</nav>`;
   }
   const readonlyNote = '<p class="bots-hint bots-lock">' + '' + 'Esto se edita en la app de OpenBot: lo guarda en un registro protegido y modificarlo desde afuera podría dejarlo inconsistente. Acá lo ves completo.</p>';
   function summary(a) {
@@ -84,7 +84,7 @@
       ${readonlyNote}</article>`;
   }
   function render({ busy }) {
-    if (!list) return `<article class="bots-card bots-wide"><header><h3>Agentes</h3></header><p class="bots-note is-warn">${esc(error || 'Sin datos')}</p><div class="bots-actions"><button class="btn-secondary" data-act="ag-reload">Reintentar</button></div></article>`;
+    if (!list) return `<article class="bots-card bots-wide"><header><h3>Bots</h3></header><p class="bots-note is-warn">${esc(error || 'Sin datos')}</p><div class="bots-actions"><button class="btn-secondary" data-act="ag-reload">Reintentar</button></div></article>`;
     sync();
     const a = detail?.agent;
     const subs = `<div class="bots-subtabs" role="tablist">${SUBS.map(([id, label]) => `<button type="button" role="tab" class="${id === sub ? 'is-on' : ''}" data-ag-sub="${id}" aria-selected="${id === sub}">${label}${id === 'skills' && detail ? ` <em>${detail.skills.length}</em>` : ''}${id === 'rutinas' && a ? ` <em>${a.routineCount}</em>` : ''}${id === 'memoria' && a ? ` <em>${a.memoryCount}</em>` : ''}</button>`).join('')}</div>`;
@@ -97,7 +97,7 @@
     skill = { slug, content: r.content, original: r.content, managed: r.managed, isNew: false };
   }
   async function saveSkill(copyTo) {
-    const slug = skill.isNew ? String($('#tab-bots input[name=slug]')?.value || '').trim() : skill.slug;
+    const slug = skill.isNew ? String($('#ia-openbot input[name=slug]')?.value || '').trim() : skill.slug;
     sync(); const content = skill.content;
     const r = await api('/api/openbot/agents/skill', { method: 'POST', body: { id: selected, slug, content, ...(copyTo.length ? { copyTo } : {}), confirm: true } });
     toast(r.message, 'ok'); skill = null; await loadDetail(); await api('/api/openbot/agents').then((x) => { list = x.agents; }).catch(() => {});
@@ -111,7 +111,7 @@
     if (t.dataset.agOpen) { await REG.guarded(async () => { await openSkill(t.dataset.agOpen); }); return true; }
     if (t.matches('[data-ag-close]')) { if (!(await leaveGuard())) return true; skill = null; REG.repaint(); return true; }
     if (t.matches('[data-ag-save]')) {
-      const copyTo = [...document.querySelectorAll('#tab-bots input[name=copy]:checked')].map((i) => i.value);
+      const copyTo = [...document.querySelectorAll('#ia-openbot input[name=copy]:checked')].map((i) => i.value);
       if (copyTo.length && !(await confirmDialog('Copiar skill', `Se guarda también en ${copyTo.length} agente(s) más; si ya tienen una skill con ese nombre, se reemplaza.`, 'Guardar'))) return true;
       await REG.guarded(() => saveSkill(copyTo)); return true;
     }
@@ -131,6 +131,6 @@
     const slug = m ? m[1] : file.name.replace(/\.md$/i, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
     skill = { slug, content, original: '', managed: false, isNew: true }; REG.repaint();
   }
-  document.addEventListener('input', (ev) => { const q = ev.target.closest?.('[data-ag-memq]'); if (!q) return; memQuery = q.value; const pos = q.selectionStart; REG.repaint(); const n = $('#tab-bots [data-ag-memq]'); if (n) { n.focus(); n.setSelectionRange(pos, pos); } });
-  REG.tabs.push({ id: 'agents', label: 'Agentes', icon: 'bot', load, render, onClick, onChange, badge: () => '' });
+  document.addEventListener('input', (ev) => { const q = ev.target.closest?.('[data-ag-memq]'); if (!q) return; memQuery = q.value; const pos = q.selectionStart; REG.repaint(); const n = $('#ia-openbot [data-ag-memq]'); if (n) { n.focus(); n.setSelectionRange(pos, pos); } });
+  REG.tabs.push({ id: 'agents', label: 'Bots', icon: 'bot', load, render, onClick, onChange, badge: () => '' });
 })();

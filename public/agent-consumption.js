@@ -1,6 +1,6 @@
 /* Local token history and current public API price equivalents. */
 (() => {
-  const names = { all: 'Todos los agentes', codex: 'Codex', claude: 'Claude Code', opencode: 'OpenCode / OpenChamber', gemini: 'Gemini CLI', devin: 'Devin' };
+  const names = { all: 'Todos los agentes', codex: 'Codex', claude: 'Claude Code', opencode: 'OpenCode / OpenChamber', gemini: 'Gemini CLI', devin: 'Devin', antigravity: 'Antigravity', vibe: 'Mistral Vibe' };
   const periods = { today: 'Hoy', '7': 'Últimos 7 días', '15': 'Últimos 15 días', '30': 'Últimos 30 días', all: 'Todo el historial' };
   const sorts = { total: 'Mayor consumo', usd: 'Mayor costo (USD)', model: 'Nombre A–Z', requests: 'Más registros' };
   const fmt = new Intl.NumberFormat('es-AR');
@@ -23,7 +23,7 @@
     cached.set(key, { at: Date.now(), data });
     while (cached.size > CACHE_MAX) cached.delete(cached.keys().next().value);
   };
-  const providerColors = { openai: '#10a37f', anthropic: '#d97757', google: '#4285f4', 'github-copilot': '#8957e5', deepseek: '#4d6bfe', moonshotai: '#8e6bf1', zai: '#f2994a', xai: '#9aa4b2', 'ollama-cloud': '#f2c94c', 'opencode-go': '#4cb782', minimax: '#e0427f', 'minimax-cn': '#e0427f' };
+  const providerColors = { openai: '#10a37f', anthropic: '#d97757', google: '#4285f4', 'github-copilot': '#8957e5', deepseek: '#4d6bfe', moonshotai: '#8e6bf1', zai: '#f2994a', xai: '#9aa4b2', 'ollama-cloud': '#f2c94c', 'opencode-go': '#4cb782', mistral: '#fa520f', minimax: '#e0427f', 'minimax-cn': '#e0427f' };
   function providerColor(p) {
     if (providerColors[p]) return providerColors[p];
     let h = 0; for (const c of String(p || 'unknown')) h = (h * 31 + c.charCodeAt(0)) >>> 0;

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import { HOST_FS, HOST_USER, containerToHost, hostExec } from './host';
 import type { ProgramDef, ProgramView } from './types';
@@ -8,6 +9,18 @@ import type { ProgramDef, ProgramView } from './types';
 function selectedAccountCheck(agent: string, fallback: string): string {
   const decode = "import json,sys;d=json.load(sys.stdin);p=next(p for p in d['profiles'] if p['active']);print((p.get('email') or p['label']) if p['connected'] else '');sys.exit(0 if p['connected'] else 1)";
   return `if [ -x "$HOME/.local/bin/axon-agent" ]; then "$HOME/.local/bin/axon-agent" status ${agent} | python3 -c "${decode}"; else ${fallback}; fi`;
+}
+
+// Mistral Vibe guarda la clave en el keyring del sistema (o ~/.vibe/.env si no
+// hay keyring). Se lee con el intérprete del propio Vibe, que trae `keyring`.
+let vibeCredentialSource = '';
+try { vibeCredentialSource = readFileSync(new URL('../scripts/vibe-credential.py', import.meta.url), 'utf8'); } catch { /* sin lector: se ve como sin sesión */ }
+export function vibeCredentialCmd(mode: 'label' | 'logout'): string {
+  const code = `'${vibeCredentialSource.replace(/'/g, `'"'"'`)}'`;
+  return 'export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=/run/user/$(id -u)/bus}"; '
+    + 'v=$(command -v vibe) || exit 1; py=$(sed -n \'1s/^#!//p\' "$(readlink -f "$v")"); '
+    + 'case "$py" in /*python*) [ -x "$py" ] || py=python3 ;; *) py=python3 ;; esac; '
+    + `"$py" -c ${code} ${mode}`;
 }
 
 const INTEGRATIONS: ProgramDef[] = [
@@ -118,6 +131,44 @@ const INTEGRATIONS: ProgramDef[] = [
       check: { cmd: 'e=$(python3 -c "import json;print(json.load(open(\'$HOME/.gemini/google_accounts.json\'))[\'accounts\'][0][\'email\'])" 2>/dev/null); if [ -n "$e" ]; then echo "$e"; elif [ -f $HOME/.gemini/oauth_creds.json ]; then echo "logueado"; else exit 1; fi', user: 'user' },
       logout: [{ label: 'Borrar credenciales', cmd: 'rm -f $HOME/.gemini/oauth_creds.json $HOME/.gemini/google_accounts.json', user: 'user' }],
       loginHint: 'Ejecutá `gemini` en una terminal y elegí login con Google',
+    },
+    steps: [],
+  },
+  {
+    id: 'antigravity',
+    name: 'Antigravity CLI',
+    icon: 'rocket',
+    desc: 'Antigravity CLI (agy) de Google — binario en ~/.local/bin. Se instala con el script oficial y se actualiza solo (`agy update`).',
+    channel: 'script',
+    installScript: 'curl -fsSL https://antigravity.google/cli/install.sh | bash',
+    detect: [{ cmd: 'command -v agy', user: 'user' }],
+    version: { cmd: 'agy --version 2>/dev/null | head -1', user: 'user' },
+    auth: {
+      check: { cmd: `p="$HOME/.gemini/antigravity-cli/antigravity-oauth-token"; [ -f "$p" ] || exit 1; [ "$(python3 -c "import json;print(1 if (json.load(open('$p')).get('token') or {}).get('refresh_token') else 0)" 2>/dev/null)" = '1' ] || exit 1; e=$(grep -m1 -ohE 'email=[^, ]*' "$HOME"/.gemini/antigravity-cli/log/cli-*.log 2>/dev/null | tail -1 | cut -d= -f2); [ -n "$e" ] && { echo "$e"; exit 0; }; python3 -c "import json,urllib.request
+t=(json.load(open('$p')).get('token') or {})
+r=urllib.request.Request('https://www.googleapis.com/oauth2/v2/userinfo',headers={'Authorization':'Bearer '+(t.get('access_token') or '')})
+print(json.load(urllib.request.urlopen(r,timeout=5)).get('email') or 'logueado')" 2>/dev/null || echo 'logueado'`, user: 'user' },
+      logout: [{ label: 'Borrar credenciales', cmd: 'rm -f $HOME/.gemini/antigravity-cli/antigravity-oauth-token', user: 'user' }],
+      loginHint: 'Ejecutá `agy` en la terminal embebida de Axon (o por SSH) y elegí Sign in con Google: te da una URL y pegás el código de vuelta',
+    },
+    steps: [],
+  },
+  {
+    id: 'vibe',
+    name: 'Mistral Vibe',
+    icon: 'wind',
+    desc: 'Mistral Vibe CLI (`vibe`) — agente de código de Mistral AI, instalado como herramienta de uv.',
+    channel: 'uv',
+    npmPkg: 'mistral-vibe', // nombre del paquete (PyPI) para enlazar la instalación de uv
+    installScript: 'uv tool install mistral-vibe',
+    detect: [{ cmd: 'command -v vibe', user: 'user' }],
+    version: { cmd: 'vibe --version 2>/dev/null | head -1', user: 'user' },
+    auth: {
+      // Nunca imprime la clave: solo el plan (whoami), el email o "Mistral AI".
+      check: { cmd: vibeCredentialCmd('label'), user: 'user' },
+      loginTerminal: 'vibe --setup',
+      logout: [{ label: 'Cerrar sesión de Mistral (keyring y ~/.vibe/.env)', cmd: vibeCredentialCmd('logout'), user: 'user' }],
+      loginHint: 'Tocá Entrar: se abre la terminal con `vibe --setup`. Elegí "Launch browser", abrí el link que muestra y autorizá con tu cuenta de Mistral (o pegá una API key de console.mistral.ai).',
     },
     steps: [],
   },
@@ -346,6 +397,7 @@ export function programById(id: string): ProgramDef | undefined {
 const BRAND_ICONS: Record<string, string> = {
   codex: '/icons/openai.svg',
   'claude-code': '/icons/claudecode.svg',
+  vibe: '/icons/mistral.svg',
   opencode: '/api/icons/ai.opencode.desktop',
   devin: '/api/icons/devin-desktop',
   mpcli: '/icons/mercadopago.svg',
@@ -382,7 +434,7 @@ async function programMetadata(p: ProgramDef,inspectVersion=true) {
     auth: p.auth ? {
       loggedIn: !!(a?.ok && a.stdout.trim()),
       account: a?.ok ? a.stdout.trim().split('\n')[0] || undefined : undefined,
-      canLogin: !!p.auth.login, canLogout: !!p.auth.logout, loginHint: p.auth.loginHint,
+      canLogin: !!(p.auth.login || p.auth.loginTerminal), canLogout: !!p.auth.logout, loginHint: p.auth.loginHint,
     } : undefined,
     metadataPending: false,
   };
@@ -397,7 +449,7 @@ export async function detectPrograms(checkUpdates = false, inspect = true, probe
     const view: ProgramView = {
       id:p.id, name:p.name, icon:p.icon, brandIcon:BRAND_ICONS[p.id], desc:p.desc,
       channel:p.channel, installed,
-      installable:!!p.npmPkg && p.channel==='pnpm' && p.id!=='opencode', packageName:p.npmPkg,
+      installable:(!!p.npmPkg && p.channel==='pnpm' && p.id!=='opencode') || ((p.channel==='script' || p.channel==='uv') && !!p.installScript), packageName:p.npmPkg,
       steps:p.steps.map(s=>({label:s.label, cmd:s.cmd, user:s.user})),
       metadataPending: installed && !!(p.version || p.auth) && !inspect,
     };
@@ -442,7 +494,7 @@ function refreshPrograms(): Promise<ProgramView[]> {
       const data: ProgramView[] = INTEGRATIONS.map(def => {
         const records = inventory.installations.filter(p => p.integrationId === def.id);
         const selected = records.find(p => p.user === HOST_USER && p.scope === 'user') || records[0];
-        return {id:def.id,name:def.name,desc:def.desc,icon:def.icon,channel:(selected?.manager || def.channel) as ProgramView['channel'],steps:[],installed:!!selected,version:selected?.version || undefined,brandIcon:selected?.iconUrl || BRAND_ICONS[def.id],metadataPending:!!selected && !!def.auth,installable:!!def.npmPkg && def.channel==='pnpm' && def.id!=='opencode',packageName:def.npmPkg,latestVersion:records.length===1&&selected?.canUpdate?selected.targetVersion:undefined};
+        return {id:def.id,name:def.name,desc:def.desc,icon:def.icon,channel:(selected?.manager || def.channel) as ProgramView['channel'],steps:[],installed:!!selected,version:selected?.version || undefined,brandIcon:selected?.iconUrl || BRAND_ICONS[def.id],metadataPending:!!selected && !!def.auth,installable:(!!def.npmPkg && def.channel==='pnpm' && def.id!=='opencode') || ((def.channel==='script' || def.channel==='uv') && !!def.installScript),packageName:def.npmPkg,installScript:def.installScript,latestVersion:records.length===1&&selected?.canUpdate?selected.targetVersion:undefined};
       });
       if(generation === progGeneration) {progCache={at:Date.now(),data};hydratePrograms(data,generation);}
       return data;

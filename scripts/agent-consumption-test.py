@@ -128,4 +128,16 @@ class Consumption(unittest.TestCase):
         row = dict(self.index.db.execute('select * from events').fetchone())
         self.assertEqual((row['input'], row['output'], row['cacheRead'], m.total(row)), (40, 15, 60, 115))
 
+    def test_vibe_session_meta_counts_once_and_grows(self):
+        meta = self.home / '.vibe/logs/session/session_20261004_x/meta.json'; meta.parent.mkdir(parents=True)
+        def save(prompt, done):
+            meta.write_text(json.dumps({'session_id': 'vibe-1', 'start_time': '2026-10-04T03:00:00Z', 'environment': {'working_directory': '/srv/app'},
+                'config': {'active_model': 'devstral-2'}, 'stats': {'session_prompt_tokens': prompt, 'session_completion_tokens': done, 'session_cached_tokens': 60}}))
+        save(100, 10); self.index.refresh()
+        row = dict(self.index.db.execute("select * from events where agent='vibe'").fetchone())
+        self.assertEqual((row['input'], row['cacheRead'], row['output'], row['provider'], row['model'], row['project']), (40, 60, 10, 'mistral', 'devstral-2', '/srv/app'))
+        save(300, 30); os.utime(meta, (2, 2)); self.index.refresh()
+        rows = self.index.db.execute("select input, output from events where agent='vibe'").fetchall()
+        self.assertEqual([tuple(r) for r in rows], [(240, 30)])
+
 if __name__ == '__main__': unittest.main()

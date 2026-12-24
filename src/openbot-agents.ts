@@ -1,7 +1,7 @@
 import type { Hono } from 'hono';
 import { body, only, protect } from './storage/http';
 import { MaintenanceError } from './storage/types';
-import { CONTAINER, b64, q, runWithStdin, safeJson, sh } from './openbot-shared';
+import { b64, copyDb, inBot, q, runWithStdin, safeJson, sh } from './openbot-shared';
 
 /* Agentes de OpenBot: detalle completo y edición de skills.
  *  - Skills: son archivos (SKILL.md) en la carpeta de trabajo de cada agente; se pueden crear, editar, borrar y
@@ -43,7 +43,6 @@ export function parseSkillList(out: string): SkillInfo[] {
 }
 
 const LIST_SKILLS_SH = (ws: string) => `W=${q(ws)}; for s in $(ls -1 "$W/.agents/skills" "$W/.claude/skills" 2>/dev/null | grep -E '^[a-z0-9][a-z0-9-]{0,63}$' | sort -u); do a=0; c=0; m=0; f=""; if [ -f "$W/.agents/skills/$s/SKILL.md" ]; then a=1; f="$W/.agents/skills/$s/SKILL.md"; fi; if [ -f "$W/.claude/skills/$s/SKILL.md" ]; then c=1; [ -z "$f" ] && f="$W/.claude/skills/$s/SKILL.md"; fi; [ -z "$f" ] && continue; if [ -f "$W/.agents/skills/$s/.openbot-managed.json" ] || [ -f "$W/.claude/skills/$s/.openbot-managed.json" ]; then m=1; fi; size=$(stat -c %s "$f"); mt=$(stat -c %Y "$f"); desc=$(sed -n 's/^description:[[:space:]]*//p' "$f" | head -n 1 | cut -c1-300); echo "$s|$m|$a|$c|$size|$mt|$desc"; done`;
-const inBot = (script: string, stdin = false) => `docker exec ${stdin ? '-i ' : ''}${CONTAINER} sh -c ${q(script)}`;
 
 // ---------------------------------------------------------------- base de datos (copia, solo lectura)
 const AGENTS_PY = String.raw`
@@ -85,8 +84,7 @@ print(json.dumps(dict(ok=True, agents=agents)))
 
 async function readAgentsDb(only = ''): Promise<any[]> {
   const cmd = ['T=$(mktemp -d) || exit 1; trap \'rm -rf "$T"\' EXIT',
-    `docker cp ${CONTAINER}:/data/.config/OpenBot/openbot.db "$T/openbot.db" >/dev/null 2>&1 || { echo '{"ok":false}'; exit 0; }`,
-    `docker cp ${CONTAINER}:/data/.config/OpenBot/openbot.db-wal "$T/openbot.db-wal" >/dev/null 2>&1 || true`,
+    copyDb('"$T"', `echo '{"ok":false}'; exit 0`),
     `echo ${b64(AGENTS_PY)} | base64 -d | python3 - "$T/openbot.db" ${q(only)}`].join('; ');
   const r = await sh(cmd, 40_000);
   const data = safeJson<{ ok: boolean; agents: any[] }>(r.stdout.trim().split('\n').pop() || '');
@@ -104,7 +102,7 @@ async function requireAgent(id: unknown): Promise<string> {
 async function writeSkill(id: string, slug: string, content: string) {
   const ws = wsOf(id);
   const script = `set -e; W=${q(ws)}; S=${q(slug)}; for d in .agents .claude; do if [ -f "$W/$d/skills/$S/.openbot-managed.json" ]; then echo MANAGED; exit 7; fi; done; for d in .agents .claude; do mkdir -p "$W/$d/skills/$S"; done; cat > "$W/.agents/skills/$S/SKILL.md.new"; cp "$W/.agents/skills/$S/SKILL.md.new" "$W/.claude/skills/$S/SKILL.md.new"; for d in .agents .claude; do mv "$W/$d/skills/$S/SKILL.md.new" "$W/$d/skills/$S/SKILL.md"; done`;
-  const r = await runWithStdin(inBot(script, true), content, 'user', 30_000);
+  const r = await runWithStdin(inBot(script), content, 'user', 30_000);
   if (/MANAGED/.test(r.stdout)) throw new MaintenanceError('Esa skill la administra OpenBot: no se puede modificar', 409);
   if (!r.ok) throw new MaintenanceError('No se pudo guardar la skill en el agente', 503);
 }

@@ -38,7 +38,7 @@ test('validadores rechazan metacaracteres de shell', () => {
 test('usageCommand cita el período y no abre la base real', () => {
   const cmd = usageCommand('7');
   expect(cmd).toContain("'7'");
-  expect(cmd).toContain('docker cp openbot:/data/.config/OpenBot/openbot.db');
+  expect(cmd).toContain('sudo -n cat /var/lib/openbot/.config/OpenBot/openbot.db > "$T"/openbot.db');
   expect(cmd).not.toMatch(/sqlite3?\s+\/data|\/var\/lib\/docker/);
 });
 

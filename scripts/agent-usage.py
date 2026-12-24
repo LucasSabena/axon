@@ -12,9 +12,14 @@ import json
 import math
 import os
 from pathlib import Path
+import pty
 import re
 import secrets
+import select
+import shutil
+import signal
 import sqlite3
+import subprocess
 import sys
 import time
 import tomllib
@@ -33,6 +38,7 @@ ENDPOINTS = {
     'devin': 'https://app.devin.ai',
     'minimax-coding-plan': 'https://api.minimax.io/v1/api/openplatform/coding_plan/remains',
     'github-copilot': 'https://api.github.com/copilot_internal/user',
+    'mistral-vibe': 'https://api.mistral.ai/v1/billing',
 }
 LINKS = {
     'codex': 'https://chatgpt.com/codex/settings/usage',
@@ -42,6 +48,8 @@ LINKS = {
     'devin': 'https://app.devin.ai/settings/usage',
     'minimax-coding-plan': 'https://platform.minimax.io/user-center/payment/coding-plan',
     'github-copilot': 'https://github.com/settings/copilot',
+    'antigravity': 'https://antigravity.google',
+    'mistral-vibe': 'https://console.mistral.ai/usage',
 }
 
 
@@ -197,6 +205,168 @@ def normalize_copilot(data, now):
     return {'windows': windows, 'balances': [], 'plan': text(data.get('copilot_plan')), 'notes': notes}
 
 
+def normalize_vibe(data, now):
+    """/v1/billing/budget + /v1/billing/subscription, merged by fetch()."""
+    all_budgets = data.get('budget') or {}
+    budget = all_budgets.get('vibe_budget') or {}
+    sub = data.get('subscription') or {}
+    windows = []
+    for key, label in (('vibe_budget', 'Mensual · Vibe Code'), ('api_budget', 'Mensual · API')):
+        b = all_budgets.get(key)
+        if not isinstance(b, dict): continue
+        row = window('mistral-' + key, label, b.get('usage_percentage'), b.get('reset_at'), 2_592_000)
+        total = number(b.get('initial_budget')); currency = text(b.get('currency'), 8) or 'USD'
+        if row and total:
+            row['label'] += f' · {total:g} {currency}'
+            row['usedAmount'] = round(total * row['usedPercent'] / 100, 2); row['totalAmount'] = total; row['currency'] = currency
+        if row: windows.append(row)
+    payg = budget.get('payg_enabled') if isinstance(budget, dict) and budget.get('payg_enabled') is not None else sub.get('vibe_payg_enabled')
+    notes = []
+    if not windows:
+        notes.append('Esta clave no informa un cupo mensual de Vibe Code (clave de API pago por uso o sin permiso para ver el uso de la organización).')
+    plan = text(sub.get('plan_name'))
+    result = {'windows': windows, 'balances': [], 'plan': {'EDU': 'Student'}.get((plan or '').upper(), plan), 'notes': notes}
+    if payg is not None: result['extraUsageEnabled'] = bool(payg)
+    return result
+
+
+def _pty_drain(fd, buffer, seconds):
+    """Collect pty output for up to `seconds` (stops early on EOF)."""
+    end = time.time() + max(0.0, seconds)
+    while time.time() < end:
+        ready, _, _ = select.select([fd], [], [], 0.3)
+        if ready:
+            try: chunk = os.read(fd, 65536)
+            except OSError: return False
+            if not chunk: return False
+            buffer.extend(chunk)
+    return True
+
+
+def parse_agy_refresh(value):
+    """'167h 56m' / '4h 56m' / '2d 3h' → seconds."""
+    if not value: return None
+    m = re.search(r'(?:(\d+)d)?\s*(?:(\d+)h)?\s*(?:(\d+)m)?', value)
+    if not m or not any(m.groups()): return None
+    d, h, mi = (int(g) if g else 0 for g in m.groups())
+    return d * 86400 + h * 3600 + mi * 60
+
+
+def capture_antigravity(home, *, budget=24):
+    """Drive `agy` in a pty and read the /usage panel — Google no expone una
+    API de cuota; el panel TUI es la única fuente. Returns the raw session
+    text; raises QuotaError when the CLI is missing, logged out or the panel
+    never renders. Must fit the 30s HTTP timeout of usageWorker."""
+    binary = shutil.which('agy') or str(Path(home) / '.local/bin/agy')
+    if not os.path.isfile(binary): raise QuotaError('not_connected')
+    deadline = time.monotonic() + budget
+    pid, fd = pty.fork()
+    if pid == 0:  # child — never returns
+        os.environ['TERM'] = 'xterm-256color'
+        # La cuenta la define el token del perfil: HOME propio y keyring
+        # bloqueado para que agy no caiga al bus global de otro login.
+        os.environ['HOME'] = str(home)
+        os.environ['DBUS_SESSION_BUS_ADDRESS'] = '/dev/null'
+        os.chdir(str(home))
+        os.execvp(binary, ['agy'])
+        os._exit(127)
+    buffer = bytearray()
+
+    def drain(seconds):
+        return _pty_drain(fd, buffer, min(seconds, max(0.2, deadline - time.monotonic())))
+
+    try:
+        # The startup screen prints "not signed in" transiently while the
+        # keyring sign-in spinner runs — wait for the real prompt instead.
+        while time.monotonic() < deadline:
+            drain(2)
+            if b'? for shortcuts' in buffer or b'trust the contents' in buffer: break
+            low = buffer.lower()
+            if b'oauth' in low or b'authorization' in low: raise QuotaError('not_connected')
+        if b'trust the contents' in buffer:
+            os.write(fd, b'\r')  # default selection: "Yes, I trust this folder"
+            drain(6)
+        os.write(fd, b'\x1b')  # dismiss notices
+        drain(1.5)
+        os.write(fd, b'/usage\r')
+        drain(8)
+        for _ in range(6):
+            os.write(fd, b'\x1b[6~')  # pgdn — read every page of the panel
+            drain(0.8)
+        os.write(fd, b'\x1b')
+        drain(1.5)
+        os.write(fd, b'/exit\r')
+        drain(1)
+        raw = buffer.decode('utf-8', 'replace')
+        if 'Models & Quota' not in raw: raise QuotaError()
+        return raw
+    finally:
+        try: os.kill(pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError): pass
+        try: os.close(fd)
+        except OSError: pass
+
+
+AGY_GROUPS = {'GEMINI': 'Gemini', 'CLAUDE AND GPT': 'Claude + GPT', 'GEMINI 4 ARGON': 'Gemini 4 Argon'}
+
+
+def normalize_antigravity(raw, now):
+    clean = re.sub(r'\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*\x07|\x1b[=>]|\r', '', raw)
+    lines = [line.strip() for line in clean.split('\n')]
+    plan = None; email = None; current = None; pending = None; last_key = None
+    order = []; models = {}; windows = {}
+    for line in lines:
+        if not line or line.startswith('↑/↓') or line.startswith('│') or line.startswith('└') or re.fullmatch(r'\(\d+–\d+ of \d+ lines?\)', line):
+            continue
+        if plan is None:
+            banner = re.search(r'\S+@\S+ \(([^)]+)\)', line)
+            if banner: plan = text(banner.group(1))
+        found = re.match(r'Account:\s*(\S+@\S+)', line)
+        if found: email = text(found.group(1), 160)
+        header = re.fullmatch(r'([A-Z0-9][A-Z0-9 &]*?) MODELS?', line)
+        if header:
+            current = AGY_GROUPS.get(header.group(1), header.group(1).title().replace('And Gpt', '+ GPT').replace('And', '+'))
+            if current not in order: order.append(current)
+            pending = None; last_key = None
+            continue
+        listed = re.match(r'Models within this group:\s*(.+)$', line)
+        if listed and current:
+            models[current] = text(listed.group(1), 160)
+            continue
+        labelled = re.fullmatch(r'(Weekly Limit|Five Hour Limit) Remaining', line)
+        if labelled and current:
+            pending = (current, 'Semanal' if labelled.group(1) == 'Weekly Limit' else '5 horas')
+            continue
+        if pending:
+            bar = re.search(r'\]\s*([\d.]+)%', line)
+            if bar:
+                last_key = pending
+                windows[last_key] = [float(bar.group(1)), None]
+                pending = None
+                continue
+        if last_key:
+            reset = re.match(r'Refreshes in\s*(.+)$', line)
+            if reset:
+                if windows[last_key][1] is None: windows[last_key][1] = text(reset.group(1), 40)
+                last_key = None
+                continue
+            if line == 'Quota available':
+                last_key = None
+                continue
+            last_key = None  # anything else breaks the label/percent pairing
+    result = []
+    for group in order:
+        for label, duration in (('Semanal', 604800), ('5 horas', 18000)):
+            remaining, reset_in = windows.get((group, label), [None, None])
+            if remaining is None: continue
+            seconds = parse_agy_refresh(reset_in)
+            row = window('antigravity-' + group.lower().replace(' ', '-') + '-' + label, f'{group} · {label}',
+                         100 - remaining, now + seconds if seconds else None, duration)
+            if row: result.append(row)
+    notes = [f'{group}: {models[group]}' for group in order if models.get(group)]
+    return {'windows': result, 'balances': [], 'plan': plan, 'notes': notes, 'email': email}
+
+
 class QuotaError(Exception):
     def __init__(self, state='unavailable', retry=None): self.state = state; self.retry = retry
 
@@ -219,6 +389,20 @@ def fetch(provider, credential):
         if not re.fullmatch(r'(?:org[-_])?[A-Za-z0-9_-]{1,120}', org): raise QuotaError('not_connected')
         url += '/api/' + org + '/billing/quota/usage'
         headers['x-cog-org-id'] = org
+    if provider == 'mistral-vibe':
+        # Two optional reads: /budget needs the see_org_inference_usage
+        # permission, /subscription names the plan. Either can be absent.
+        merged = {}
+        for part in ('subscription', 'budget'):
+            try: merged[part] = request_json(url + '/' + part, headers, provider, credential)
+            except QuotaError as e:
+                if e.state in ('reconnect', 'rate_limited'): raise
+        if not merged: raise QuotaError()
+        return merged
+    return request_json(url, headers, provider, credential)
+
+
+def request_json(url, headers, provider, credential):
     try:
         opener = urllib.request.build_opener(NoRedirect())
         with opener.open(urllib.request.Request(url, headers=headers), timeout=6) as response:
@@ -320,12 +504,68 @@ class Collector:
                                       source='Conexión de consulta', account_id=row['organization']))
         return entries
 
+    def antigravity(self):
+        try: listing = self.store.listing('antigravity')
+        except Exception: listing = None
+        entries = []
+        for p in (listing or {}).get('profiles', [])[:8]:
+            home_dir = Path(p['home'])
+            base = home_dir if p['id'] == 'current' else home_dir / '.gemini'
+            token = self.json(self.accounts.safe(base / 'antigravity-cli/antigravity-oauth-token')) or {}
+            t = token.get('token') or {}
+            if not t.get('refresh_token'):
+                # agy reescribe el archivo al rotar el access token — una lectura
+                # cortada no debe aparecer como cuenta desconectada.
+                token = self.json(self.accounts.safe(base / 'antigravity-cli/antigravity-oauth-token')) or {}
+                t = token.get('token') or {}
+            # Sin login guardado la entrada figura como not_connected (sin captura).
+            cred = {'access': t.get('access_token') or 'local'} if t.get('refresh_token') else {}
+            row = self.entry('antigravity-' + p['id'], 'antigravity', p['label'] or 'Antigravity',
+                             cred, account=p.get('email'), active=p['active'], source='Token OAuth local')
+            # 'current' usa el HOME real; un perfil gestionado REEMPLAZA el HOME.
+            row['captureHome'] = str(self.store.home if p['id'] == 'current' else home_dir)
+            entries.append(row)
+        if entries: return entries[:8]
+        # Sin selector (registro viejo o vacío): el token nativo si existe.
+        token = self.json(self.accounts.safe(self.store.home / '.gemini/antigravity-cli/antigravity-oauth-token')) or {}
+        t = token.get('token') or {}
+        if not t.get('refresh_token'): return []
+        return [self.entry('antigravity-local', 'antigravity', 'Antigravity CLI', {'access': t.get('access_token') or 'local'}, source='Token OAuth local')]
+
+    def vibe(self):
+        """Mistral Vibe keeps its key in the OS keyring (or ~/.vibe/.env). Read
+        it with Vibe's own interpreter, which ships the keyring module."""
+        source = getattr(self.store, 'vibe_credential_source', '')
+        exe = shutil.which('vibe') or str(self.store.home / '.local/bin/vibe')
+        python = 'python3'
+        try:
+            with open(os.path.realpath(exe), 'rb') as f: first = f.readline(512).decode(errors='replace')
+            if first.startswith('#!') and 'python' in first and os.path.isfile(first[2:].strip()): python = first[2:].strip()
+        except OSError: return []
+        if not source: return []
+        env = {**os.environ, 'HOME': str(self.store.home)}
+        env.setdefault('DBUS_SESSION_BUS_ADDRESS', f'unix:path=/run/user/{os.getuid()}/bus')
+        try:
+            out = subprocess.run([python, '-I', '-c', source, 'secret'], capture_output=True, text=True, timeout=8, env=env).stdout
+            cred = json.loads(out or '{}')
+        except (OSError, ValueError, subprocess.TimeoutExpired): cred = {}
+        if not isinstance(cred, dict) or not cred.get('access'):
+            return [self.entry('vibe-local', 'mistral-vibe', 'Mistral Vibe', {}, source='Vibe · keyring / ~/.vibe/.env')]
+        kind = cred.get('kind')
+        email = claims(cred.get('idToken') or '').get('email') if kind == 'oidc' else None
+        row = self.entry('vibe-local', 'mistral-vibe', 'Mistral Vibe', {'access': cred['access']}, account=email,
+                         source='Vibe · ' + ('sesión del navegador' if kind == 'oidc' else 'API key'))
+        row['authMethod'] = 'Mistral AI Studio' if kind == 'oidc' else 'API key'
+        return [row]
+
     def snapshot(self, entry, force=False):
         now = int(self.clock()); credential = entry['credential']
         public = {k: v for k, v in entry.items() if k != 'credential'}
         empty = {'windows': [], 'balances': [], 'checkedAt': now, 'fetchedAt': None, 'status': 'unsupported', 'stale': False}
-        if entry['provider'] not in ENDPOINTS: return {**public, **empty}
-        if not credential.get('access'): return {**public, **empty, 'status': 'not_connected'}
+        # Antigravity reads the local TUI panel instead of an HTTP endpoint.
+        is_agy = entry['provider'] == 'antigravity'
+        if entry['provider'] not in ENDPOINTS and not is_agy: return {**public, **empty}
+        if not is_agy and not credential.get('access'): return {**public, **empty, 'status': 'not_connected'}
         fingerprint = hashlib.sha256(json.dumps([entry['provider'], credential], sort_keys=True).encode()).hexdigest()
         self.accounts.private_dir(self.cache)
         target = self.cache / (fingerprint + '.json')
@@ -340,11 +580,17 @@ class Collector:
             old = self.json(target)
             if old and (now < old.get('blockedUntil', 0) or now - old.get('checkedAt', 0) < (MIN_REFRESH if force else old.get('ttl', TTL))): return self.present(public, old, now)
             try:
-                raw = self.request(entry['provider'], credential)
-                normalized = {'codex': normalize_codex, 'claude': normalize_claude, 'opencode-go': normalize_go, 'devin': normalize_devin,
-                              'minimax-coding-plan': normalize_minimax, 'github-copilot': normalize_copilot}[entry['provider']](raw, now)
+                if is_agy:
+                    self.accounts.ensure_antigravity_profile(entry.get('captureHome') or str(self.store.home), str(self.store.home))
+                    normalized = normalize_antigravity(capture_antigravity(entry.get('captureHome') or str(self.store.home)), now)
+                else:
+                    raw = self.request(entry['provider'], credential)
+                    normalized = {'codex': normalize_codex, 'claude': normalize_claude, 'opencode-go': normalize_go, 'devin': normalize_devin,
+                                  'minimax-coding-plan': normalize_minimax, 'github-copilot': normalize_copilot,
+                                  'mistral-vibe': normalize_vibe}[entry['provider']](raw, now)
                 if not normalized['windows'] and not normalized['balances'] and not normalized.get('notes'): raise QuotaError('unsupported')
-                result = {**normalized, 'checkedAt': now, 'fetchedAt': now, 'status': 'ok', 'ttl': TTL}
+                # The TUI capture is expensive — cache it for longer than an API poll.
+                result = {**normalized, 'checkedAt': now, 'fetchedAt': now, 'status': 'ok', 'ttl': 900 if is_agy else TTL}
             except QuotaError as e:
                 # Preserve a successful observation on failure, with its original timestamp.
                 result = {**(old or empty), 'checkedAt': now, 'status': e.state, 'ttl': 60}
@@ -395,6 +641,8 @@ class Collector:
         if agent in ['codex', 'claude']: entries = self.profiles(agent)
         elif agent in ['opencode', 'openchamber']: entries = self.opencode()
         elif agent == 'devin': entries = self.devin()
+        elif agent == 'antigravity': entries = self.antigravity()
+        elif agent == 'vibe': entries = self.vibe()
         else: raise self.accounts.Failure('Este agente no tiene un lector de cuotas', 404)
         self.prune_cache()
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
@@ -429,7 +677,9 @@ def main():
     accounts = types.ModuleType('axon_usage_accounts'); sys.modules[accounts.__name__] = accounts
     exec(compile(request['accountsSource'], 'agent-accounts.py', 'exec'), accounts.__dict__)
     try:
-        collector = Collector(accounts.Store(request['home']))
+        store = accounts.Store(request['home'])
+        store.vibe_credential_source = request.get('vibeSource') or ''
+        collector = Collector(store)
         result = collector.connect(request) if request.get('action') in ['connect', 'disconnect'] else collector.collect(request['agent'], request.get('refresh') is True)
         print(json.dumps(result, ensure_ascii=False))
     except accounts.Failure as e: print(json.dumps({'ok': False, 'status': e.status, 'error': str(e)}))

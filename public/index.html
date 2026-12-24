@@ -12,7 +12,8 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <title>AXON</title>
-  <link rel="stylesheet" href="/app.css?v=ec78ea513b2e">
+  <link rel="stylesheet" href="/app.css?v=5d1155b222f0">
+  <link rel="stylesheet" href="/terminal.css?v=5c1f7709afb3">
   <link rel="axon-feature" data-axon-style="/document-viewer.css?v=26d6a55ee1ee">
   <link rel="axon-feature" data-axon-style="/file-catalog.css?v=96f0317dffb4">
   <link rel="axon-feature" data-axon-style="/feat-files.css?v=9f23ae8e2f1a">
@@ -25,7 +26,7 @@
   <link rel="axon-feature" data-axon-style="/feat-agents.css?v=83bcf81535cb">
   <link rel="axon-feature" data-axon-style="/agent-context.css?v=41d2320e73be">
   <link rel="axon-feature" data-axon-style="/feat-library.css?v=790f1005d021">
-  <link rel="axon-feature" data-axon-style="/upload-dock.css?v=f67a3cf8ddef">
+  <link rel="axon-feature" data-axon-style="/upload-dock.css?v=8777d9ea0510">
   <link rel="axon-feature" data-axon-style="/navigation.css?v=5f9ea34490fd">
   <link rel="axon-feature" data-axon-style="/dashboard.css?v=9c0cbcfa963d">
   <link rel="axon-feature" data-axon-style="/polish.css?v=fa05b5dc573c">
@@ -39,7 +40,7 @@
   <link rel="axon-feature" data-axon-style="/platform.css?v=d7c92039d4c1">
   <link rel="axon-feature" data-axon-style="/vendor/webawesome/styles/themes/default.css?v=e19fff39b8c9">
   <link rel="stylesheet" href="/design-system.css?v=f93917bfd25d">
-  <link rel="stylesheet" href="/login.css?v=3eab62086046">
+  <link rel="stylesheet" href="/login.css?v=c79029c05685">
   <link rel="stylesheet" href="/onboarding.css?v=258bc76c674a">
 </head>
 <body>
@@ -88,6 +89,8 @@
             <p id="login-code-help" class="login-code-help hidden">Ingresá los 6 dígitos de tu app o uno de tus códigos de recuperación.</p>
             <button type="submit" id="login-submit" class="btn-primary"><span id="login-submit-label">Ingresar</span><i data-lucide="arrow-right" class="login-submit-arrow" aria-hidden="true"></i><span class="login-submit-spinner" aria-hidden="true"></span></button>
             <button type="button" id="login-back" class="btn-secondary hidden">Volver a usuario y contraseña</button>
+            <p id="login-passkey-sep" class="login-passkey-sep hidden"><span>o</span></p>
+            <button type="button" id="login-passkey" class="btn-secondary login-passkey hidden"><i data-lucide="fingerprint" aria-hidden="true"></i> Ingresar con llave de acceso</button>
             <p id="login-status" class="login-sr-only" role="status" aria-live="polite"></p>
             <div id="login-error" class="error" role="alert" aria-live="polite"></div>
           </form>
@@ -390,11 +393,6 @@
 
             <!-- TERMINAL -->
             <section id="tab-terminal" class="tab-content">
-              <div class="term-tabbar">
-                <div id="term-tabs" class="term-tabs"></div>
-                <button id="term-new-tab" class="btn-secondary" title="Nueva sesión"><i data-lucide="plus" class="lucide-icon"></i></button>
-              </div>
-              <div id="term-pages"></div>
             </section>
 
             <!-- NAVEGADOR -->
@@ -453,13 +451,12 @@
   <!-- Kill confirmation -->
   <div id="kill-modal" class="modal hidden" role="dialog" aria-modal="true">
     <div class="modal-content">
-      <h3>Cerrar proceso</h3>
+      <h3 id="kill-title">Cerrar proceso</h3>
       <div id="kill-plan-body"></div>
       <div id="kill-error" class="error"></div>
       <div class="modal-actions">
         <button type="button" id="kill-cancel" class="btn-secondary">Cancelar</button>
-        <button type="button" id="kill-stop-service" class="btn-action hidden"><i data-lucide="octagon-x" class="lucide-icon"></i> Detener servicio</button>
-        <button type="button" id="kill-confirm" class="btn-danger"><i data-lucide="power" class="lucide-icon"></i> Cerrar proceso</button>
+        <button type="button" id="kill-confirm" class="btn-danger"><i data-lucide="power" class="lucide-icon"></i> <span id="kill-confirm-label">Cerrar proceso</span></button>
       </div>
     </div>
   </div>
@@ -657,6 +654,14 @@
           <button type="button" id="totp-enable-btn" class="btn-secondary hidden"><i data-lucide="shield-check" class="lucide-icon"></i> Activar</button>
           <button type="button" id="totp-disable-btn" class="btn-secondary hidden"><i data-lucide="shield-off" class="lucide-icon"></i> Desactivar</button>
         </div>
+        <div id="passkey-settings">
+          <div class="settings-power">
+            <span class="settings-power-label">Llaves de acceso (huella, cara, Windows Hello, Bitwarden)</span>
+            <span id="passkey-status" class="totp-status">…</span>
+            <button type="button" id="passkey-add-btn" class="btn-secondary"><i data-lucide="fingerprint" class="lucide-icon"></i> Agregar</button>
+          </div>
+          <ul id="passkey-list" class="passkey-list"></ul>
+        </div>
         <div class="settings-power">
           <span class="settings-power-label">Energía del servidor</span>
           <button type="button" id="power-reboot" class="btn-secondary" title="Reinicia el servidor — el dashboard se desconecta"><i data-lucide="rotate-cw" class="lucide-icon"></i> Reiniciar</button>
@@ -690,6 +695,21 @@
       <div id="pair-url" class="pair-url"></div>
       <div class="modal-actions">
         <button id="pair-close" class="btn-secondary">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Passkey modal — reauth, then the browser/OS/password manager creates the key -->
+  <div id="passkey-modal" class="modal hidden" role="dialog" aria-labelledby="passkey-title" aria-modal="true">
+    <div class="modal-content pair-modal-content">
+      <h3 id="passkey-title">Agregar llave de acceso</h3>
+      <p class="listener-note">Vas a poder entrar con la huella o la cara del celular, Windows Hello, Touch ID o una llave guardada en Bitwarden/1Password, sin contraseña ni código. Creala desde el dispositivo que vas a usar.</p>
+      <input type="text" id="passkey-name" placeholder="Nombre (ej. Celular, Notebook, Bitwarden)" maxlength="60" autocomplete="off">
+      <input type="password" id="passkey-password" placeholder="Contraseña actual o código 2FA" autocomplete="current-password">
+      <div id="passkey-error" class="error" role="alert"></div>
+      <div class="modal-actions">
+        <button id="passkey-cancel" class="btn-secondary">Cancelar</button>
+        <button id="passkey-confirm" class="btn-primary">Crear llave</button>
       </div>
     </div>
   </div>
@@ -760,20 +780,23 @@
 
   <script type="text/axon-feature" data-src="/vendor/qrcode.js?v=18ae399f8118"></script>
   <script defer src="/vendor/lucide.min.js?v=344d31835187"></script>
-  <script defer src="/assets.js?v=4b3b47dc2cf3"></script>
+  <script defer src="/assets.js?v=132381a4f05a"></script>
   <script defer src="/request-client.js?v=5e86afb46837"></script>
   <script defer src="/interaction.js?v=908532132adc"></script>
   <script defer src="/themes.js?v=4d0f2999b0b7"></script>
+  <script defer src="/passkeys.js?v=669a450a0946"></script>
   <script defer src="/login.js?v=e2272554d7cb"></script>
   <link rel="axon-feature" data-axon-style="/agent-accounts.css?v=bab461a7dcee">
   <link rel="axon-feature" data-axon-style="/agent-usage.css?v=d305c519568b">
+  <link rel="axon-feature" data-axon-style="/agent-catalog.css?v=a35985d1877c">
   <link rel="axon-feature" data-axon-style="/agent-consumption.css?v=cceddd29f7b0">
   <link rel="axon-feature" data-axon-style="/feat-bots.css?v=34365b70f95b">
   <link rel="axon-feature" data-axon-style="/feat-ia.css?v=8310a51d2c1d">
-  <script type="text/axon-feature" data-src="/terminal-tools.js?v=dfff049a9a58"></script>
+  <script type="text/axon-feature" data-src="/terminal-tools.js?v=21912e968cd5"></script>
   <link rel="stylesheet" href="/software.css?v=c2e4c5707cac">
   <script defer src="/context-menu.js?v=73f8c703ea03"></script>
-  <script defer src="/app.js?v=1df7c03e0e1b"></script>
+  <script defer src="/app.js?v=2b57d46cb056"></script>
+  <script defer src="/terminal.js?v=d3367cd1ffa3"></script>
   <script defer src="/software.js?v=25987ed3df7e"></script>
   <script defer src="/onboarding.js?v=8e8516b302ef"></script>
   <link rel="stylesheet" href="/host-storage.css?v=64594bea1d0d">
@@ -782,8 +805,8 @@
   <script defer src="/transfer-review.js?v=a439cbc9ef53"></script>
   <script type="text/axon-feature" data-src="/document-viewer.js?v=814d61652dfb"></script>
   <script type="text/axon-feature" data-src="/file-catalog.js?v=33a73fda00fa"></script>
-  <script type="text/axon-feature" data-src="/feat-files.js?v=1056ecb42d67"></script>
-  <script type="text/axon-feature" data-src="/upload-dock.js?v=74edde5c5561"></script>
+  <script type="text/axon-feature" data-src="/feat-files.js?v=ba3963d46157"></script>
+  <script type="text/axon-feature" data-src="/upload-dock.js?v=0d5289bce65a"></script>
   <script type="text/axon-feature" data-src="/feat-dropbox.js?v=e4c642812285"></script>
   <script type="text/axon-feature" data-src="/feat-scripts.js?v=735267350c01"></script>
   <script type="text/axon-feature" data-src="/feat-logs.js?v=8b7a506006d5"></script>
@@ -796,10 +819,11 @@
   <script type="text/axon-feature" data-src="/feat-notify.js?v=1884276bc2fc"></script>
   <script type="text/axon-feature" data-src="/feat-compose.js?v=772403dc7a82"></script>
   <script type="text/axon-feature" data-src="/agent-context.js?v=19c37556f869"></script>
-  <script type="text/axon-feature" data-src="/agent-usage.js?v=5df6a8396a83"></script>
-  <script type="text/axon-feature" data-src="/agent-consumption.js?v=6afaa501c704"></script>
+  <script type="text/axon-feature" data-src="/agent-usage.js?v=97a845146f2c"></script>
+  <script type="text/axon-feature" data-src="/agent-catalog.js?v=efada257432b"></script>
+  <script type="text/axon-feature" data-src="/agent-consumption.js?v=f3f4891f2fed"></script>
   <script type="text/axon-feature" data-src="/agent-accounts.js?v=4363efe3fe34"></script>
-  <script type="text/axon-feature" data-src="/feat-agents.js?v=bd1c4eab5c9f"></script>
+  <script type="text/axon-feature" data-src="/feat-agents.js?v=4063e1ecb6bc"></script>
   <script type="text/axon-feature" data-src="/feat-bots.js?v=0a9020cc809f"></script>
   <script type="text/axon-feature" data-src="/feat-bots-providers.js?v=45168ee5aac2"></script>
   <script type="text/axon-feature" data-src="/feat-bots-web.js?v=c646de5a931d"></script>
@@ -808,7 +832,7 @@
   <script type="text/axon-feature" data-src="/feat-mausbot.js?v=c16d8cdd6f95"></script>
   <script type="text/axon-feature" data-src="/feat-openbotck.js?v=403571684ef7"></script>
   <script type="text/axon-feature" data-src="/feat-ia.js?v=88eb6489b5a4"></script>
-  <script type="text/axon-feature" data-src="/feat-library.js?v=6fab566817ee"></script>
+  <script type="text/axon-feature" data-src="/feat-library.js?v=039cb063dc80"></script>
   <script type="text/axon-feature" data-src="/feat-explorer.js?v=229dbc5c6353"></script>
   <script type="text/axon-feature" data-src="/dashboard.js?v=a82586b73546"></script>
   <link rel="axon-feature" data-axon-style="/disks.css?v=5a7126099567">
@@ -822,8 +846,8 @@
   <script type="text/axon-feature" data-src="/usb.js?v=2b9d0489b635"></script>
   <script type="text/axon-feature" data-src="/session-fans.js?v=ecba07e0b829"></script>
   <script type="text/axon-feature" data-src="/session-power.js?v=cf0b070d8148"></script>
-  <script type="text/axon-feature" data-src="/settings.js?v=37b54565f28d"></script>
-  <script type="text/axon-feature" data-src="/view-controls.js?v=f2f5b1aa17a3"></script>
+  <script type="text/axon-feature" data-src="/settings.js?v=9e557f6f480a"></script>
+  <script type="text/axon-feature" data-src="/view-controls.js?v=be20daccd5d7"></script>
   <script type="text/axon-feature" data-src="/platform.js?v=f0bc7e0fbbcc"></script>
   <script type="text/axon-feature" data-src="/backups.js?v=ff03c4b00250"></script>
   <script type="text/axon-feature" data-src="/access.js?v=908d3590932e"></script>

@@ -1,5 +1,5 @@
 import type { Hono } from 'hono';
-import { stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import * as path from 'node:path';
 import { hostExec, hostSpawnInteractive, hostToContainer, killHostProc } from './host';
 
@@ -11,6 +11,17 @@ const IDLE_MS = 60 * 60 * 1000;
 // writer and the per-upload mutex forever. Generous bound for weak uplinks.
 const APPEND_TIMEOUT_MS = 15 * 60 * 1000;
 const shq = (s: string) => `'${s.replace(/'/g, `'"'"'`)}'`;
+// Small files travel in packets: a folder of thousands must not cost several
+// requests and host processes per file. One helper writes a whole packet.
+export const BATCH_BYTES = 8 * 1024 * 1024;
+export const BATCH_FILES = 500;
+const BATCH_HEADER_BYTES = 4 * 1024 * 1024;
+// Global, whatever the number of tabs or clients: this bounds both the host
+// processes and the memory held by packets in flight.
+const BATCH_SLOTS = 3;
+const BATCH_WRITE_MS = 3 * 60 * 1000;
+const badName = (name: string) => !name || name === '.' || name === '..' || /[/\\\x00-\x1f\x7f]/.test(name) ||
+  Buffer.byteLength(name, 'utf8') > 255;
 type Resolve = (input: string | undefined | null) => Promise<{ path?: string; error?: string; status?: number }>;
 interface Upload {
   dir: string;
@@ -89,7 +100,134 @@ export async function appendUploadBlock(part: string, body: ReadableStream<Uint8
   } finally { clearTimeout(timer); }
 }
 
+export function createSlots(size: number) {
+  let free = size;
+  const waiting: (() => void)[] = [];
+  return async <T>(work: () => Promise<T>): Promise<T> => {
+    if (free > 0) free--;
+    else await new Promise<void>((r) => waiting.push(r));
+    try { return await work(); }
+    finally { const next = waiting.shift(); if (next) next(); else free++; }
+  };
+}
+
+// Whole packet or nothing: an interrupted request never reaches the disk.
+async function readPacket(body: ReadableStream<Uint8Array>, max: number, timeoutMs: number): Promise<Buffer | 'large' | 'interrupted'> {
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0, late = false;
+  const timer = setTimeout(() => { late = true; void reader.cancel().catch(() => {}); }, timeoutMs);
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > max) { void reader.cancel().catch(() => {}); return 'large'; }
+      chunks.push(value);
+    }
+    return late ? 'interrupted' : Buffer.concat(chunks);
+  } catch { return 'interrupted'; }
+  finally { clearTimeout(timer); reader.releaseLock(); }
+}
+
+interface BatchFile { path: string; size: number; overwrite: boolean; data: Buffer }
+
+// Wire format: uint32 BE header length, JSON {files:[{path,size,overwrite}]},
+// then every file's bytes in the same order.
+export function parsePacket(packet: Buffer): BatchFile[] | null {
+  if (packet.length < 4) return null;
+  const headerLength = packet.readUInt32BE(0);
+  if (headerLength > BATCH_HEADER_BYTES || 4 + headerLength > packet.length) return null;
+  let header: any;
+  try { header = JSON.parse(packet.subarray(4, 4 + headerLength).toString('utf8')); } catch { return null; }
+  if (!Array.isArray(header?.files) || !header.files.length || header.files.length > BATCH_FILES) return null;
+  const files: BatchFile[] = [];
+  let offset = 4 + headerLength, total = 0;
+  for (const f of header.files) {
+    if (!f || typeof f.path !== 'string' || !Number.isSafeInteger(f.size) || f.size < 0) return null;
+    total += f.size;
+    if (total > BATCH_BYTES || offset + f.size > packet.length) return null;
+    files.push({ path: f.path, size: f.size, overwrite: f.overwrite === true, data: packet.subarray(offset, offset + f.size) });
+    offset += f.size;
+  }
+  return offset === packet.length ? files : null;
+}
+
+async function writePacket(files: { dir: string; name: string; size: number; overwrite: boolean; data: Buffer }[]) {
+  const script = await readFile(new URL('./storage/upload-batch-host.py', import.meta.url), 'utf8');
+  const proc = hostSpawnInteractive(`python3 -c ${shq(script)}`, { user: 'user' });
+  const stdin = proc.stdin as { write(d: Uint8Array): number | Promise<number>; flush(): number | Promise<number>; end(): void };
+  const output = new Response(proc.stdout as ReadableStream).text();
+  const errors = new Response(proc.stderr as ReadableStream).text();
+  const timer = setTimeout(() => killHostProc(proc), BATCH_WRITE_MS);
+  try {
+    const header = Buffer.from(JSON.stringify({ files: files.map(({ data: _data, ...f }) => f) }));
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(header.length);
+    try {
+      const input = Buffer.concat([length, header, ...files.map((f) => f.data)]);
+      for (let off = 0; off < input.length;) {
+        const n = Number(await stdin.write(input.subarray(off)));
+        if (n <= 0) throw new Error('No se pudo escribir el paquete');
+        off += n;
+      }
+      await stdin.flush();
+    } finally { try { stdin.end(); } catch { /* process already closed */ } }
+    const [code, text, detail] = await Promise.all([proc.exited, output, errors]);
+    if (code !== 0) throw new Error(detail.trim().slice(0, 500) || 'No se pudo guardar el paquete');
+    const { results } = JSON.parse(text) as { results: { ok: boolean; created?: boolean; error?: string }[] };
+    if (results?.length !== files.length) throw new Error('Respuesta incompleta al guardar el paquete');
+    return results;
+  } catch (err) {
+    killHostProc(proc);
+    throw err;
+  } finally { clearTimeout(timer); }
+}
+
 export function registerFileUploadRoutes(app: Hono, resolve: Resolve): void {
+  const batchSlot = createSlots(BATCH_SLOTS);
+  app.put('/api/files/upload-batch', (c) => batchSlot(async () => {
+    const body = c.req.raw.body;
+    if (!body) return c.json({ ok: false, error: 'Paquete vacío' }, 400);
+    const packet = await readPacket(body, 4 + BATCH_HEADER_BYTES + BATCH_BYTES, APPEND_TIMEOUT_MS);
+    if (packet === 'large') return c.json({ ok: false, error: 'El paquete supera el tamaño permitido' }, 413);
+    // 503 rather than 400: the browser retries a transfer that was cut.
+    if (packet === 'interrupted') return c.json({ ok: false, error: 'La transferencia se interrumpió' }, 503);
+    const files = parsePacket(packet);
+    if (!files) return c.json({ ok: false, error: 'Paquete inválido' }, 400);
+    const input = c.req.query('path');
+    if (!input) return c.json({ ok: false, error: 'Ruta inválida' }, 400);
+    const root = await resolve(input);
+    if (!root.path) return c.json({ ok: false, error: root.error }, (root.status ?? 403) as 403);
+
+    const results: { ok: boolean; path?: string; created?: boolean; error?: string }[] = new Array(files.length);
+    // Each folder is checked against the allowed roots once (links resolved).
+    const folders = new Map<string, Awaited<ReturnType<Resolve>>>();
+    const accepted: { index: number; dir: string; name: string; size: number; overwrite: boolean; data: Buffer }[] = [];
+    for (const [index, f] of files.entries()) {
+      const parts = f.path.split('/');
+      if (f.path.length > 4096 || parts.some(badName)) { results[index] = { ok: false, error: 'Nombre de archivo inválido' }; continue; }
+      const name = parts.pop()!;
+      const relative = parts.join('/');
+      let folder = folders.get(relative);
+      if (!folder) {
+        folder = relative ? await resolve(path.posix.join(root.path, relative)) : root;
+        folders.set(relative, folder);
+      }
+      if (!folder.path) { results[index] = { ok: false, error: folder.error || 'Ruta inválida' }; continue; }
+      accepted.push({ index, dir: folder.path, name, size: f.size, overwrite: f.overwrite, data: f.data });
+    }
+    if (accepted.length) {
+      let written: Awaited<ReturnType<typeof writePacket>>;
+      try { written = await writePacket(accepted.map(({ index: _index, ...f }) => f)); }
+      catch (err) { return c.json({ ok: false, error: 'No se pudo guardar el paquete', detail: String(err) }, 500); }
+      accepted.forEach((f, i) => {
+        results[f.index] = written[i]!.ok ? { ...written[i]!, path: path.posix.join(f.dir, f.name) } : written[i]!;
+      });
+    }
+    return c.json({ ok: true, results });
+  }));
+
   const uploads = new Map<string, Upload>();
   const remove = async (id: string, u: Upload) => {
     u.cancelled = true;
@@ -111,8 +249,7 @@ export function registerFileUploadRoutes(app: Hono, resolve: Resolve): void {
   app.post('/api/files/upload/init', async (c) => {
     const b = await c.req.json<{ path: string; name: string; size: number }>().catch(() => null);
     if (!b || !Number.isSafeInteger(b.size) || b.size < 0) return c.json({ ok: false, error: 'Tamaño inválido' }, 400);
-    if (typeof b.name !== 'string' || !b.name || b.name === '.' || b.name === '..' || /[/\\\x00-\x1f\x7f]/.test(b.name) ||
-        Buffer.byteLength(b.name, 'utf8') > 255) {
+    if (typeof b.name !== 'string' || badName(b.name)) {
       return c.json({ ok: false, error: 'Nombre de archivo inválido' }, 400);
     }
     if (typeof b.path !== 'string') return c.json({ ok: false, error: 'Ruta inválida' }, 400);

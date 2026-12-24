@@ -43,7 +43,7 @@
   async function onClick(ev) {
     const t = ev.target.closest('button'); if (!t) return false;
     if (t.matches('[data-act="prov-reload"]')) { await REG.guarded(load); return true; }
-    if (t.dataset.provPick) { picked = t.dataset.provPick; REG.repaint(); $('#tab-bots input[name=key]')?.focus(); return true; }
+    if (t.dataset.provPick) { picked = t.dataset.provPick; REG.repaint(); $('#ia-openbot input[name=key]')?.focus(); return true; }
     if (t.matches('[data-prov-apply]')) {
       if (!(await confirmDialog('Reiniciar OpenBot', 'Se corta unos segundos lo que esté haciendo. La sesión se conserva.', 'Reiniciar'))) return true;
       const r = await api('/api/openbot/action', { method: 'POST', body: { action: 'restart' } }); dirty = false; REG.trackJob(r.job); return true;

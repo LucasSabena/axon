@@ -63,7 +63,7 @@
     if (t.matches('[data-act="web-reload"]')) { await REG.guarded(load); return true; }
     if (t.matches('[data-web-clear]')) { text = ''; fileName = ''; fileSize = 0; preview = null; REG.repaint(); return true; }
     if (t.matches('[data-web-preview]')) {
-      if (!fileName) text = $('#tab-bots textarea[name=text]')?.value || ''; previewing = true; REG.repaint();
+      if (!fileName) text = $('#ia-openbot textarea[name=text]')?.value || ''; previewing = true; REG.repaint();
       try { preview = await api('/api/openbot/web/preview', { method: 'POST', body: { text } }); } catch (e) { preview = null; errToast(e); }
       previewing = false; REG.repaint(); return true;
     }
@@ -100,5 +100,5 @@
       text = ''; fileName = ''; fileSize = 0; preview = null; el.reset(); REG.trackJob(r.job);
     });
   }
-  REG.tabs.push({ id: 'web', label: 'Cuentas web', icon: 'globe', load, render, onClick, onSubmit, onChange });
+  REG.tabs.push({ id: 'web', label: 'Navegador', icon: 'globe', load, render, onClick, onSubmit, onChange });
 })();

@@ -1,4 +1,4 @@
-import { SECTIONS, readRoute, routeUrl, readStored } from './navigation-model.js?v=3c0373ac4cf5';
+import { SECTIONS, readRoute, routeUrl, readStored } from './navigation-model.js?v=8d042c5db467';
 
 const actors = new Map();
 let saved = {};

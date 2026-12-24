@@ -10,7 +10,7 @@
       clearTimeout(timer);
       host.dataset.panelAgent = agent;
       const gen = ++generation;
-      let data, signature = '', editing = false, waitingVisible = false;
+      let data, signature = '', editing = false, waitingVisible = false, revision = 0;
       const alive = () => host.isConnected && gen === generation && signedIn;
       host.innerHTML = '<p class="listener-note" role="status">Cargando cuentas…</p>';
       // Every poll spawns a full python worker (~900/hour at 4s). Poll fast only
@@ -34,15 +34,16 @@
         }, pollMs());
       }
       async function load(force = false) {
+        const started = revision;
         try {
           const next = await api(`/api/agent-accounts/${agent}`);
-          if (!alive()) return;
+          if (!alive() || started !== revision) return;
           data = next;
           host.querySelector('[data-account-stale]')?.remove();
           const sig = JSON.stringify(data);
           if (!editing && (force || sig !== signature)) { signature = sig; render(); }
         } catch (err) {
-          if (!alive()) return;
+          if (!alive() || started !== revision) return;
           if (!data) { host.innerHTML = `<p class="agd-note" role="alert">${esc(err.message)}</p><button class="btn-secondary" data-account-retry>Reintentar</button>`; host.querySelector('button').onclick = () => load(true); }
           else if (!host.querySelector('[data-account-stale]')) {
             // keep the last snapshot — flag it instead of failing silently
@@ -61,19 +62,50 @@
           if (action === 'enable-server') await api(`/api/agent-accounts/${agent}/install`, { method: 'POST', body: {} });
           const result = await api(`/api/agent-accounts/${agent}${action ? '/' + action : ''}`, { method: 'POST', body, busy: button });
           if (result.job) openJobModal(result.job);
-          else if (result.terminalCommand) openTermCmd(result.terminalCommand, { label: result.label });
+          else if (result.terminalCommand) {
+            openTermCmd(result.terminalCommand, { label: result.label });
+            if (agent === 'copilot') {
+              // The terminal opens asynchronously. Check quickly while the
+              // device authorization is being started or completed.
+              setTimeout(() => { if (alive()) void load(true); }, 2_000);
+            }
+          }
           else {
+            revision++;
             data = result; signature = JSON.stringify(data); editing = false;
-            if (alive()) render();
+            if (alive()) { render(); schedule(); }
             if (action === 'activate' || action === 'enable-server') { toast(data.scope === 'server' ? 'Aplicando la cuenta al servidor… si hay tareas en curso, el panel te avisa' : `Cuenta seleccionada para la terminal: ${data.profiles.find(p => p.active)?.label}`, 'ok'); document.dispatchEvent(new Event('axon:accounts-changed')); }
             if (action === 'delete') toast('Cuenta eliminada', 'ok');
             if (action === 'cancel-switch') toast('Cambio de cuenta cancelado', 'ok');
+            if (action === 'cancel-login') toast('Intento de conexión cancelado', 'ok');
             if (!action) toast('Cuenta creada. Conectala para poder usarla.', 'ok');
           }
           if (action === 'login') void load(true);
-        } catch (err) { errToast(err); }
+        } catch (err) {
+          errToast(err);
+          if (action === 'cancel-login') void load(true);
+        }
+      }
+      function loginActions(p) {
+        if (agent === 'claude' && p.loginBusy) {
+          return `${p.loginTerminal ? `<button class="btn-action" data-account-login-terminal>${icon('terminal')} Ir a la terminal</button>` : ''}
+            ${p.loginAttempt ? `<button class="btn-action" data-account-cancel-login>${icon('x')} Cancelar intento</button>` : ''}`;
+        }
+        if (agent === 'antigravity' && p.loginBusy) {
+          return `${p.loginUrl ? `<button class="btn-action" data-account-login-url>${icon('external-link')} Abrir autorización</button>` : '<span class="listener-note">Generando link de autorización…</span>'}
+            <form class="ag-account-code" data-account-code-form>
+              <input class="filter-input" name="code" placeholder="Pegá el código completo de Google" autocomplete="off" spellcheck="false" maxlength="400" required>
+              <button class="btn-primary" type="submit">Conectar</button>
+            </form>
+            <span class="listener-note">Abrí el link, autorizá con la cuenta de este perfil y pegá acá el código que te da Google. No hace falta tocar la terminal.</span>`;
+        }
+        const disabled = p.loginBusy ? 'disabled' : '', loginIcon = icon(p.loginBusy ? 'loader' : 'log-in');
+        return p.connected
+          ? `<button class="icon-btn" data-account-login ${disabled} aria-label="Volver a conectar ${esc(p.label)}" title="Volver a conectar">${loginIcon}</button>`
+          : `<button class="btn-action" data-account-login ${disabled}>${loginIcon} ${p.loginBusy ? 'Conectando…' : 'Conectar'}</button>`;
       }
       function render() {
+        const agentName = { codex: 'Codex', claude: 'Claude', copilot: 'GitHub Copilot', antigravity: 'Antigravity' }[agent];
         const server = agent === 'codex' && data.scope === 'server';
         const desktop = data.desktop?.selectedId === data.active ? data.desktop : null;
         const labelOf = id => data.profiles.find(p => p.id === id)?.label || 'la cuenta elegida';
@@ -89,15 +121,17 @@
           : desktop?.state === 'pending' ? '<button class="btn-secondary" data-switch-force>Frenar hilos y cambiar</button><button class="btn-secondary" data-switch-cancel>Cancelar cambio</button>'
           : desktop?.state === 'error' ? `${desktop.requestedId && desktop.requestedId !== data.active ? '<button class="btn-primary" data-switch-retry>Reintentar</button>' : '<button class="btn-secondary" data-account-server>Aplicar cuenta al servidor y app por SSH</button>'}<button class="btn-secondary" data-switch-cancel>Descartar</button>` : '';
         host.innerHTML = `
-          <div class="ag-accounts-heading"><strong>Cuentas guardadas</strong><div class="ag-usage-heading"><button class="btn-action" data-usage-refresh>${icon('refresh-cw')} Actualizar cuotas</button><button class="btn-action" data-account-add>${icon('plus')} Agregar cuenta</button></div></div>
-          <p class="listener-note">${server ? 'La cuenta seleccionada se usa en el servidor, en la terminal y en la app conectada por SSH. Los pedidos ya enviados conservan su consumo original.' : `La predeterminada se usa al abrir ${agent === 'codex' ? 'Codex' : 'Claude'} en la terminal. Las sesiones abiertas conservan su cuenta.`}</p>
+          <div class="ag-accounts-heading"><strong>Cuentas guardadas</strong><div class="ag-usage-heading">${agent === 'copilot' ? '' : `<button class="btn-action" data-usage-refresh>${icon('refresh-cw')} Actualizar cuotas</button>`}<button class="btn-action" data-account-add>${icon('plus')} Agregar cuenta</button></div></div>
+          ${agent === 'copilot' ? '<p class="listener-note">Conectá cada cuenta existente con un código de GitHub. Usá el perfil de navegador correspondiente a cada cuenta cuando autorices el código.</p>' : ''}
+          <p class="listener-note">${server ? 'La cuenta seleccionada se usa en el servidor, en la terminal y en la app conectada por SSH. Los pedidos ya enviados conservan su consumo original.' : `La predeterminada se usa al ejecutar ${agentName} en una terminal con el selector de AXON. Las sesiones abiertas conservan su cuenta.`}</p>
           ${agent === 'codex' ? `<div class="ag-desktop-account" role="${desktop?.state === 'blocked' || desktop?.state === 'error' ? 'alert' : 'status'}"><p>${server ? desktopStatus : 'Este selector todavía sólo controla la terminal. La app de escritorio por SSH puede seguir usando otra cuenta.'}</p>${!server ? '<button class="btn-secondary" data-account-server>Aplicar cuenta al servidor y app por SSH</button>' : switchButtons}</div>` : ''}
           <div class="ag-account-list">${data.profiles.map(p => `
             <div class="ag-account-row ${p.active ? 'ag-account-active' : ''}" data-account-id="${esc(p.id)}">
-              <div class="ag-account-identity"><span class="health-dot ${p.connected ? 'health-ok' : 'health-bad'}"></span><div><strong>${esc(p.label)}</strong>${p.active ? '<span class="badge badge-other">Predeterminada</span>' : ''}<small>${esc(p.email || p.method || (p.loginBusy ? 'Login en curso…' : 'Sin conectar'))}</small></div></div>
+              <div class="ag-account-identity"><span class="health-dot ${p.connected ? 'health-ok' : 'health-bad'}"></span><div><strong>${esc(p.label)}</strong>${p.active ? '<span class="badge badge-other">Predeterminada</span>' : ''}<small>${esc(p.email || p.method || 'Sin conectar')}${p.loginBusy ? ' · Conectando…' : ''}</small></div></div>
               <div class="ag-account-actions"><button class="icon-btn" data-account-rename title="Cambiar nombre" aria-label="Cambiar nombre de ${esc(p.label)}">${icon('pencil')}</button>
                 ${!p.active && !p.native ? `<button class="icon-btn" data-account-delete title="Eliminar cuenta" aria-label="Eliminar cuenta ${esc(p.label)}">${icon('trash-2')}</button>` : ''}
-                ${p.connected ? `<button class="btn-action" data-account-open>${icon('terminal')} Abrir</button><button class="icon-btn" data-account-login ${p.loginBusy ? 'disabled' : ''} aria-label="Volver a conectar ${esc(p.label)}" title="Volver a conectar">${icon(p.loginBusy ? 'loader' : 'log-in')}</button>` : `<button class="btn-action" data-account-login ${p.loginBusy ? 'disabled' : ''}>${icon(p.loginBusy ? 'loader' : 'log-in')} ${p.loginBusy ? 'Conectando…' : 'Conectar'}</button>`}
+                ${p.connected ? `<button class="btn-action" data-account-open>${icon('terminal')} Abrir</button>` : ''}
+                ${loginActions(p)}
                 ${!p.active && p.connected ? '<button class="btn-primary" data-account-activate>Usar esta cuenta</button>' : ''}
               </div>
               <div class="ag-account-usage" data-account-usage="${esc(p.id)}"></div>
@@ -133,20 +167,45 @@
           const id = row.dataset.accountId, p = data.profiles.find(p => p.id === id);
           row.querySelector('[data-account-activate]')?.addEventListener('click', e => mutate('activate', { id }, e.currentTarget));
           row.querySelector('[data-account-login]')?.addEventListener('click', e => mutate('login', { id }, e.currentTarget));
+          row.querySelector('[data-account-login-terminal]')?.addEventListener('click', () => {
+            openTermCmd('', { session: p.loginTerminal, label: `Claude · ${p.label}` });
+          });
+          row.querySelector('[data-account-login-url]')?.addEventListener('click', () => window.open(p.loginUrl, '_blank', 'noopener'));
+          const codeForm = row.querySelector('[data-account-code-form]');
+          if (codeForm) {
+            const codeInput = codeForm.querySelector('input');
+            codeInput.addEventListener('focus', () => { editing = true; });
+            codeInput.addEventListener('blur', () => { if (!codeInput.value.trim()) editing = false; });
+            codeForm.addEventListener('submit', async (ev) => {
+              ev.preventDefault();
+              const code = codeInput.value.trim();
+              if (!code) return;
+              const submit = codeForm.querySelector('[type=submit]');
+              try {
+                await api('/api/agent-accounts/antigravity/code', { method: 'POST', body: { id, code }, busy: submit });
+                codeInput.value = ''; editing = false;
+                toast('Código enviado a la conexión en curso. Si no conecta, esperá unos segundos y volvé a autorizar.', 'success');
+              } catch (err) { errToast(err); }
+            });
+          }
+          row.querySelector('[data-account-cancel-login]')?.addEventListener('click', e => mutate('cancel-login', { id, attempt: p.loginAttempt }, e.currentTarget));
           row.querySelector('[data-account-open]')?.addEventListener('click', async e => {
             const server = agent === 'codex' && data.scope === 'server';
             if (server && !p.active) { await mutate('activate', { id }, e.currentTarget); if(data.active !== id)return; }
             const command = `"$HOME/.local/bin/axon-agent" ${server ? 'run codex' : `run-profile ${shq(agent)} ${shq(id)}`}`;
             if (!data.launcherInstalled) { toast('Habilitá el selector en SSH primero', 'error'); return; }
-            openTermCmd(command, { label: `${agent === 'codex' ? 'Codex' : 'Claude'} · ${p.label}` });
+            openTermCmd(command, { label: `${agentName} · ${p.label}` });
           });
           row.querySelector('[data-account-rename]').onclick = () => { editing = true; form.dataset.id = id; form.querySelector('input').value = p.label; form.querySelector('[type=submit]').textContent = 'Guardar nombre'; form.classList.remove('hidden'); form.querySelector('input').focus(); };
           row.querySelector('[data-account-delete]')?.addEventListener('click', async e => {
-            if (!(await confirmDialog('Eliminar cuenta', `Se elimina "${p.label}" y sus credenciales guardadas del servidor. Los chats de esa cuenta no se tocan.`, 'Eliminar'))) return;
+            const description = agent === 'copilot'
+              ? `Se elimina el perfil local "${p.label}", incluida su configuración e historial local de Copilot CLI.`
+              : `Se elimina "${p.label}" y sus credenciales guardadas del servidor. Los chats de esa cuenta no se tocan.`;
+            if (!(await confirmDialog('Eliminar cuenta', description, 'Eliminar'))) return;
             await mutate('delete', { id }, e.currentTarget);
           });
         });
-        void window.AxonAgentUsage.mount(host, agent);
+        if (agent !== 'copilot') void window.AxonAgentUsage.mount(host, agent);
       }
       await load(true);
     },

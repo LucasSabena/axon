@@ -1,5 +1,5 @@
 // Build-time stamp; only versioned vendor assets are cached per release.
-const CACHE = 'axon-22ae979b919d';
+const CACHE = 'axon-ee360f00fd48';
 
 // A new release stays "waiting" until the user accepts the reload bar —
 // swapping the shell mid-session could strand open edits and jobs.

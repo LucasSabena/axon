@@ -23,6 +23,13 @@
   let pendingHighlight = null; // {kind,key} — flash item after detail load
   let healthState = {}; // `${agent}:${key}` → 'ok'|'bad'|'loading'
   let provHealth = {}; // `${agent}:${key}` → ProviderCheck result {state,msg,code,ms}
+  // Carga instantánea: la lista y los detalles ya vistos se pintan al toque y se
+  // actualizan por detrás. La lista también sobrevive a recargas (localStorage).
+  const LIST_KEY = 'axon:ia:agents:v1', RAIL_KEY = 'axon:ia:rail:v1';
+  let listAt = 0; // cuándo llegó la lista del servidor
+  const detailMemo = new Map(); // id → último detalle bueno
+  let railOpen = (() => { try { return JSON.parse(localStorage.getItem(RAIL_KEY) || '{}') || {}; } catch { return {}; } })();
+  try { const cached = JSON.parse(localStorage.getItem(LIST_KEY) || 'null'); if (Array.isArray(cached?.agents)) agentsList = cached.agents; } catch { /* sin caché */ }
 
   // Global instruction doc per agent — shown as an editable "Doc" tab.
   const AGENT_DOC = {
@@ -32,6 +39,7 @@
     gemini: '.gemini/GEMINI.md',
     devin: '.config/devin/AGENTS.md',
     windsurf: '.codeium/windsurf/memories/global_rules.md',
+    vibe: '.vibe/AGENTS.md',
   };
 
   // ---------- DOM injection ----------
@@ -61,7 +69,7 @@
       btn.dataset.tab = 'agents';
       btn.innerHTML = `
         <i data-lucide="bot" class="lucide-icon"></i>
-        <span class="nav-label">Agentes</span>
+        <span class="nav-label">IA</span>
         <span class="nav-count nav-alert hidden" id="nav-count-agents"></span>`;
       nav.insertBefore(btn, anchor);
       btn.addEventListener('click', activateTab);
@@ -86,6 +94,7 @@
           <div class="agents-search">
             <i data-lucide="search" class="lucide-icon"></i>
             <input id="agents-q" class="filter-input" placeholder="Buscar agente, skill, MCP…" autocomplete="off">
+            <button id="agents-catalog" class="icon-btn" title="Biblioteca: instalar o agregar agentes con un clic">${icon('library')}</button>
             <button id="agents-add" class="icon-btn" title="Registrar un agente manualmente">${icon('plus')}</button>
           </div>
           <div id="agents-add-form" class="agd-form hidden">
@@ -105,6 +114,7 @@
     main.appendChild(sec);
     sec.querySelector('#agents-refresh').addEventListener('click', async()=>{if(await window.AgentContext.canLeave())await loadAgents();});
     sec.querySelector('#agents-q').addEventListener('input', onSearch);
+    sec.querySelector('#agents-catalog').addEventListener('click', () => window.AxonAgentCatalog?.open());
     sec.querySelector('#agents-add').addEventListener('click', () => {
       $('#agents-add-form').classList.toggle('hidden');
       $('#agf-agent-name')?.focus();
@@ -132,6 +142,8 @@
     try {
       const { agents } = await api('/api/agents');
       agentsList = agents || [];
+      listAt = Date.now();
+      try { localStorage.setItem(LIST_KEY, JSON.stringify({ at: listAt, agents: agentsList })); } catch { /* lleno o sin storage */ }
       // Optional discovery never holds the main rail hostage.
       api('/api/agents-discovered', {cacheMs:60_000}).then(disc=>{
         discoveredList=disc.candidates || []; if(!railQuery) renderRail();
@@ -160,7 +172,9 @@
     loadingDetail = true;
     const routeParams=window.AxonNavigation?.current?.params;
     const stale=()=>selectedId!==id || (window.AxonNavigation?.ready && window.AxonNavigation.current.params!==routeParams);
-    if (!silent) {
+    if (!silent && detailMemo.has(id) && !id.startsWith('__')) {
+      selectedDetail = detailMemo.get(id); renderDetail(); silent = true;
+    } else if (!silent) {
       $('#agents-detail').innerHTML = AxonUI.skeleton('Cargando agente',6);
       refreshIcons();
     }
@@ -184,6 +198,7 @@
         const { agent } = await api(`/api/agents/${id}`);
         if(stale())return;
         selectedDetail = agent;
+        if (agent) detailMemo.set(id, agent);
         renderDetail();
         if(agent?.residual) addArchiveAction(agent);
       }
@@ -206,11 +221,11 @@
   async function renderStore() {
     const id=selectedId, {programs}=await api('/api/programs');if(selectedId!==id)return;
     const list=programs.filter(p=>p.installable && agentsList.some(a=>a.programId===p.id));
-    $('#agents-detail').innerHTML=`<div class="agd-head"><div><h3>Instalar agentes</h3><p class="listener-note">Herramientas del registro de Axon. Instalación global con pnpm, progreso y logs en vivo.</p></div></div><div class="view-tools"><input id="agent-store-search" class="filter-input" type="search" aria-label="Buscar en catálogo" placeholder="Buscar herramienta…"></div><div class="programs-grid">${list.map(p=>`<article class="program-card" data-store-name="${esc(p.name.toLowerCase())}"><strong>${esc(p.name)}</strong><p class="program-desc">${esc(p.desc||'')}</p><code>${esc(p.packageName)}</code><div class="program-actions">${p.installed?'<span class="program-ok">Instalado</span>':`<button class="btn-primary" data-store-install="${esc(p.id)}">${icon('download')} Instalar</button>`}</div></article>`).join('')}</div>`;
+    $('#agents-detail').innerHTML=`<div class="agd-head"><div><h3>Instalar agentes</h3><p class="listener-note">Herramientas del registro de Axon. Instalación global con pnpm o script oficial del proveedor, progreso y logs en vivo.</p></div></div><div class="view-tools"><input id="agent-store-search" class="filter-input" type="search" aria-label="Buscar en catálogo" placeholder="Buscar herramienta…"></div><div class="programs-grid">${list.map(p=>`<article class="program-card" data-store-name="${esc(p.name.toLowerCase())}"><strong>${esc(p.name)}</strong><p class="program-desc">${esc(p.desc||'')}</p><code>${esc(p.packageName||p.installScript||p.channel)}</code><div class="program-actions">${p.installed?'<span class="program-ok">Instalado</span>':`<button class="btn-primary" data-store-install="${esc(p.id)}">${icon('download')} Instalar</button>`}</div></article>`).join('')}</div>`;
     $('#agent-store-search').addEventListener('input',e=>{$$('[data-store-name]').forEach(row=>row.hidden=!row.dataset.storeName.includes(e.target.value.trim().toLowerCase()));});
     $$('[data-store-install]').forEach(button=>button.addEventListener('click',async()=>{
       const p=list.find(p=>p.id===button.dataset.storeInstall);
-      if(!(await confirmDialog('Instalar agente',`Se ejecuta pnpm add -g ${p.packageName} con el usuario del host.`, 'Instalar')))return;
+      if(!(await confirmDialog('Instalar agente',p.channel==='pnpm'?`Se ejecuta pnpm add -g ${p.packageName} con el usuario del host.`:`Se ejecuta el script oficial del proveedor (${p.installScript}) con el usuario del host.`, 'Instalar')))return;
       try{await AxonUI.busy(button,async()=>{const {job}=await api(`/api/programs/${p.id}/install`,{method:'POST'});openJobModal(job);});}catch(e){errToast(e);}
     }));refreshIcons();
   }
@@ -323,53 +338,94 @@
     return `<img class="brand-svg" src="${esc(src)}" alt="" onerror="this.nextElementSibling.classList.remove('hidden'); this.remove()"><span class="hidden">${fb}</span>`;
   }
 
+  // Lista: arriba los proveedores instalados; abajo dos grupos plegables
+  // (Herramientas y Otros) para que lo que no es un agente no compita con ellos.
+  function railGroup(id, label, count, ic, defaultOpen) {
+    const g = document.createElement('details');
+    g.className = 'ag-rail-group'; g.dataset.group = id;
+    g.open = railQuery ? true : (railOpen[id] ?? defaultOpen);
+    g.innerHTML = `<summary>${icon(ic)}<span>${label}</span>${count ? `<span class="agd-count">${count}</span>` : ''}</summary><div class="ag-rail-items"></div>`;
+    g.addEventListener('toggle', () => { if (railQuery) return; railOpen[id] = g.open; try { localStorage.setItem(RAIL_KEY, JSON.stringify(railOpen)); } catch { /* sin storage */ } });
+    return g;
+  }
+
+  function agentRow(a) {
+    const el = document.createElement('button');
+    el.className = `agent-row ${a.id === selectedId ? 'active' : ''} ${a.installed ? '' : 'agent-off'} ${a.residual ? 'agent-resid' : ''}`;
+    el.dataset.id = a.id;
+    const c = a.counts || {};
+    const sub = !a.installed
+      ? 'no detectado'
+      : a.residual
+        ? 'solo config (desinstalado?)'
+        : [c.skills && `${c.skills} skills`, c.mcps && `${c.mcps} mcp`, c.plugins && `${c.plugins} plugins`].filter(Boolean).join(' · ') || 'sin items';
+    const upd = a.latestVersion ? `<span class="agent-upd" title="${esc(a.version || '?')} → ${esc(a.latestVersion)}">${icon('arrow-up')}</span>` : '';
+    const manual = a.custom ? `<span class="badge badge-node" title="Registrado manualmente">manual</span>` : '';
+    const auth = a.auth ? `<span class="health-dot ${a.auth.loggedIn ? 'health-ok' : 'health-bad'}" title="${a.auth.loggedIn ? esc(a.auth.account || 'Sesión activa') : 'Sin sesión'}"></span>` : '';
+    el.innerHTML = `
+      <span class="agent-ic">${agentIcon(a)}</span>
+      <span class="agent-row-body">
+        <span class="agent-name">${esc(a.name)}${upd}${manual}</span>
+        <span class="agent-sub">${esc(sub)}</span>
+      </span>
+      ${auth}`;
+    el.addEventListener('click', () => selectAgent(a.id));
+    if (!a.residual) return el;
+    const wrap = document.createElement('div'); wrap.className = 'agent-row-wrap';
+    const quick = document.createElement('button'); quick.className = 'icon-btn residual-quick'; quick.dataset.residualQuick = a.id;
+    quick.setAttribute('aria-label', `Limpiar residual de ${a.name}`); quick.title = `Limpiar residual de ${a.name}`; quick.innerHTML = icon('archive');
+    quick.addEventListener('click', () => archiveAgent(a, quick)); wrap.append(el, quick);
+    return wrap;
+  }
+
   function renderRail() {
     const rail = $('#agents-rail');
+    if (!rail) return;
     const q = railQuery;
     const match = (a) => !q || a.name.toLowerCase().includes(q) || a.id.includes(q);
     const installed = agentsList.filter((a) => a.installed && !a.residual && match(a));
     const residual = agentsList.filter((a) => a.installed && a.residual && match(a));
     const missing = agentsList.filter((a) => !a.installed && match(a));
+    const cands = discoveredList.filter((c) => !q || c.name.toLowerCase().includes(q));
+    const keepScroll = rail.scrollTop;
     rail.innerHTML = '';
-    for (const a of [...installed, ...residual, ...missing]) {
-      const el = document.createElement('button');
-      el.className = `agent-row ${a.id === selectedId ? 'active' : ''} ${a.installed ? '' : 'agent-off'} ${a.residual ? 'agent-resid' : ''}`;
-      el.dataset.id = a.id;
-      const c = a.counts || {};
-      const sub = !a.installed
-        ? 'no detectado'
-        : a.residual
-          ? 'solo config (desinstalado?)'
-          : [c.skills && `${c.skills} skills`, c.mcps && `${c.mcps} mcp`, c.plugins && `${c.plugins} plugins`].filter(Boolean).join(' · ') || 'sin items';
-      const upd = a.latestVersion ? `<span class="agent-upd" title="${esc(a.version || '?')} → ${esc(a.latestVersion)}">${icon('arrow-up')}</span>` : '';
-      const manual = a.custom ? `<span class="badge badge-node" title="Registrado manualmente">manual</span>` : '';
-      const resid = a.residual ? `<span class="badge badge-bun" title="Hay config pero no binario ni .desktop">residual</span>` : '';
-      const auth = a.auth ? `<span class="health-dot ${a.auth.loggedIn ? 'health-ok' : 'health-bad'}" title="${a.auth.loggedIn ? esc(a.auth.account || 'Sesión activa') : 'Sin sesión'}"></span>` : '';
-      el.innerHTML = `
-        <span class="agent-ic">${agentIcon(a)}</span>
-        <span class="agent-row-body">
-          <span class="agent-name">${esc(a.name)}${upd}${manual}${resid}</span>
-          <span class="agent-sub">${esc(sub)}</span>
-        </span>
-        ${auth}`;
-      el.addEventListener('click', () => selectAgent(a.id));
-      if(a.residual){
-        const wrap=document.createElement('div');wrap.className='agent-row-wrap';
-        const quick=document.createElement('button');quick.className='icon-btn residual-quick';quick.dataset.residualQuick=a.id;quick.setAttribute('aria-label',`Limpiar residual de ${a.name}`);quick.title=`Limpiar residual de ${a.name}`;quick.innerHTML=icon('archive');quick.addEventListener('click',()=>archiveAgent(a,quick));wrap.append(el,quick);rail.append(wrap);
-      }else rail.appendChild(el);
-    }
-    if (!installed.length && !residual.length && !missing.length && q) {
+    for (const a of installed) rail.appendChild(agentRow(a));
+    if (!installed.length && !residual.length && !missing.length && !cands.length && q) {
       rail.innerHTML = '<p class="agd-empty listener-note">Ningún agente coincide</p>';
     }
 
-    // discovery candidates — dirs that look like agent configs but aren't
-    // managed yet. "Registrar" promotes them to a full agent card.
-    const cands = discoveredList.filter((c) => !q || c.name.toLowerCase().includes(q));
-    if (cands.length) {
-      const head = document.createElement('div');
-      head.className = 'agents-rail-head';
-      head.innerHTML = `${icon('radar')} Detectados en el host <span class="agd-count">${cands.length}</span>`;
-      rail.appendChild(head);
+    // Herramientas compartidas: filas compactas, el detalle va en el tooltip.
+    const tools = [
+      ['__chats', 'Chats', 'Conversaciones por proyecto', 'messages-square'],
+      ['__memories', 'Memorias', 'Engram y memorias locales', 'brain'],
+      ['__matrix', 'Matriz MCPs', 'Qué server va en cada agente', 'layout-grid'],
+      ['__docs', 'Documentos', docsCount != null ? `${docsCount} archivos` : 'AGENTS.md · reglas', 'file-text'],
+      ['__store', 'Instalar agentes', 'Herramientas de IA', 'package'],
+      ['__archives', 'Limpiar residuales', `${agentsList.filter((a) => a.residual).length} detectados · selección múltiple`, 'archive'],
+    ].filter(([, name]) => !q || name.toLowerCase().includes(q));
+    if (tools.length) {
+      const g = railGroup('tools', 'Herramientas', 0, 'wrench', true), box = g.querySelector('.ag-rail-items');
+      for (const [id, name, description, ic] of tools) {
+        const row = document.createElement('button');
+        row.className = `agent-row agent-row-compact ${id === '__docs' ? 'agent-docs-row' : ''} ${selectedId === id ? 'active' : ''}`;
+        row.dataset.id = id; row.title = description;
+        row.innerHTML = `<span class="agent-ic">${icon(ic)}</span><span class="agent-row-body"><span class="agent-name">${name}</span><span class="agent-sub">${esc(description)}</span></span>`;
+        row.addEventListener('click', () => selectAgent(id));
+        box.append(row);
+      }
+      rail.append(g);
+    }
+
+    // Otros: residuales, no detectados y carpetas que parecen de agentes.
+    const others = residual.length + missing.length + cands.length;
+    if (others) {
+      const g = railGroup('others', 'Otros', others, 'archive', false), box = g.querySelector('.ag-rail-items');
+      for (const a of [...residual, ...missing]) box.appendChild(agentRow(a));
+      if (cands.length) {
+        const head = document.createElement('div');
+        head.className = 'agents-rail-head';
+        head.innerHTML = `${icon('radar')} Detectados en el host <span class="agd-count">${cands.length}</span>`;
+        box.appendChild(head);
       for (const c of cands) {
         const row = document.createElement('div');
         row.className = 'agent-row agent-disc';
@@ -402,39 +458,12 @@
             renderRail();
           } catch (err) { errToast(err); }
         });
-        rail.appendChild(row);
+        box.appendChild(row);
+        }
       }
+      rail.append(g);
     }
-
-    const contextNav=document.createElement('div');contextNav.className='ctx-nav';rail.prepend(contextNav);
-    for(const [id,name,description,ic] of [['__chats','Chats','Conversaciones por proyecto','messages-square'],['__memories','Memorias','Engram y memorias locales','brain'],['__store','Instalar agentes','Herramientas de IA','package'],['__archives','Limpiar residuales',`${agentsList.filter(a=>a.residual).length} detectados · selección múltiple`,'archive']]){
-      const row=document.createElement('button');row.className=`agent-row ${selectedId===id?'active':''}`;row.dataset.id=id;
-      row.innerHTML=`<span class="agent-ic">${icon(ic)}</span><span class="agent-row-body"><span class="agent-name">${name}</span><span class="agent-sub">${description}</span></span>`;row.addEventListener('click',()=>selectAgent(id));(id==='__chats'||id==='__memories'||id==='__archives'?contextNav:rail).append(row);
-    }
-    // pseudo-rows: matriz MCP×agente + documentos de instrucciones
-    const matrixRow = document.createElement('button');
-    matrixRow.className = `agent-row ${selectedId === '__matrix' ? 'active' : ''}`;
-    matrixRow.dataset.id = '__matrix';
-    matrixRow.innerHTML = `
-      <span class="agent-ic">${icon('layout-grid')}</span>
-      <span class="agent-row-body">
-        <span class="agent-name">Matriz MCPs</span>
-        <span class="agent-sub">qué server va en cada agente</span>
-      </span>`;
-    matrixRow.addEventListener('click', () => selectAgent('__matrix'));
-    rail.appendChild(matrixRow);
-
-    const docsRow = document.createElement('button');
-    docsRow.className = `agent-row agent-docs-row ${selectedId === '__docs' ? 'active' : ''}`;
-    docsRow.dataset.id = '__docs';
-    docsRow.innerHTML = `
-      <span class="agent-ic">${icon('file-text')}</span>
-      <span class="agent-row-body">
-        <span class="agent-name">Documentos</span>
-        <span class="agent-sub">${docsCount != null ? `${docsCount} archivos` : 'AGENTS.md · reglas'}</span>
-      </span>`;
-    docsRow.addEventListener('click', () => selectAgent('__docs'));
-    rail.appendChild(docsRow);
+    rail.scrollTop = keepScroll;
     refreshIcons();
   }
 
@@ -707,8 +736,8 @@
       focus: document.activeElement && box.contains(document.activeElement) && document.activeElement.id ? document.activeElement.id : null,
     } : null;
     const auth = a.auth;
-    const multiAccount = ['codex', 'claude'].includes(a.id) && a.installed;
-    const usagePanel = ['opencode', 'openchamber', 'devin'].includes(a.id) && a.installed;
+    const multiAccount = ['codex', 'claude', 'copilot', 'antigravity'].includes(a.id) && a.installed;
+    const usagePanel = ['opencode', 'openchamber', 'devin', 'antigravity', 'vibe'].includes(a.id) && a.installed;
     const updateBtn = a.latestVersion && a.programId
       ? `<button class="btn-primary agd-update" data-pid="${esc(a.programId)}">${icon('arrow-up-circle')} Actualizar → ${esc(a.latestVersion)}</button>`
       : a.programId ? `<button class="btn-secondary agd-update" data-pid="${esc(a.programId)}" title="Reinstalar / actualizar">${icon('arrow-up-circle')} Update</button>` : '';
@@ -828,7 +857,7 @@
 
     // Tab bar: Cuenta | Skills | MCPs | Plugins — keeps the detail short
     // instead of one long scroll. The chosen tab persists across agents.
-    const consumptionPanel = ['codex', 'claude', 'opencode', 'openchamber', 'gemini', 'devin'].includes(a.id);
+    const consumptionPanel = ['codex', 'claude', 'opencode', 'openchamber', 'gemini', 'devin', 'antigravity', 'vibe'].includes(a.id);
     if (consumptionPanel) secMap.consumption = '<div data-agent-consumption-panel></div>';
     const TAB_ORDER = ['provider', 'consumption', 'doc', 'config', 'skill', 'mcp', 'plugin'];
     const TAB_LABEL = { provider: 'Cuenta y uso', consumption: 'Consumo', doc: 'Doc', config: 'Config', skill: 'Skills', mcp: 'MCPs', plugin: 'Plugins' };
@@ -1112,8 +1141,14 @@
     });
     box.querySelectorAll('.agd-auth').forEach((b) => b.addEventListener('click', async () => {
       try {
-        const { job } = await api(`/api/programs/${b.dataset.pid}/${b.dataset.act}`, { method: 'POST' });
-        openJobModal(job);
+        const result = await api(`/api/programs/${b.dataset.pid}/${b.dataset.act}`, { method: 'POST' });
+        if (result.terminalCommand) {
+          // TUI login (p. ej. `vibe --setup`): se completa en la terminal.
+          openTermCmd(result.terminalCommand, { label: result.label });
+          toast('Completá el inicio de sesión en la terminal y volvé acá', 'ok');
+          return;
+        }
+        openJobModal(result.job);
         if (b.dataset.act === 'login') toast('Seguí el log del job: ahí aparece la URL o código', 'ok');
       } catch (err) { errToast(err); }
     }));
@@ -1477,7 +1512,13 @@
       selectedId=params.id || snap?.selectedId || null;
       agSubTab=['skill','mcp','plugin','provider','consumption','config','doc'].includes(params.tab)?params.tab:snap?.agSubTab || 'skill';
       railQuery=snap?.railQuery || '';
-      await loadAgents();
+      ensureDom();
+      if(agentsList.length)renderRail();
+      // Cambiar de agente o pestaña no vuelve a pedir la lista si es reciente.
+      if(!agentsList.length)await loadAgents();
+      else if(Date.now()-listAt>20_000)void loadAgents({refreshDetail:false});
+      // Sin selección: se abre el primer proveedor instalado en vez de un panel vacío.
+      if(!selectedId){const first=agentsList.find(a=>a.installed&&!a.residual);if(first){selectedId=first.id;renderRail();}}
       if(window.AxonNavigation.current.section==='agents' && window.AxonNavigation.current.params===params && selectedId)await loadDetail(selectedId);
     }finally{restoringAgent=false;}
   }};
@@ -1486,7 +1527,9 @@
     queueMicrotask(()=>{
       if(!(window.AxonNavigation?.ready && !window.AxonNavigation.applying && window.AxonNavigation.current.section==='agents'))return;
       // skip replaceState spam when nothing actually changed
-      const next={id:selectedId,tab:agSubTab,...window.AgentContext.params()};
+      // IA compone la ruta (Proveedores o Bots); sin IA cargado, la de siempre.
+      if(e.target.closest('[data-ia-pane="bots"],.ia-divs'))return;
+      const next=window.AxonIA?.page?window.AxonIA.page.params():{id:selectedId,tab:agSubTab,...window.AgentContext.params()};
       const norm=o=>JSON.stringify(Object.keys(o||{}).sort().map(k=>[k,o[k]??null]));
       if(norm(window.AxonNavigation.current.params)!==norm(next))window.AxonNavigation.update('agents',next);
     });

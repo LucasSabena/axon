@@ -19,7 +19,7 @@ export function registerQaBoundary(app:Hono,root:string|null){
    const safe=/^\/api\/(login|logout|home\/links|home\/import(?:-preview)?|storage\/scans(?:\/[^/]+\/cancel)?|storage\/exclusions|storage\/plans|maintenance\/migrations\/[^/]+\/(compare|evidence))$/.test(p);
    // These operations only consume server-side items from the owned QA home.
    // The QA server exposes no writable route capable of changing their metadata.
-   const fixtureFile=/^\/api\/files\/(create|write|mkdir|rename|copy|trash|restore|upload(?:\/init|\/[^/]+(?:\/finish)?)?)$/.test(p);
+   const fixtureFile=/^\/api\/files\/(create|write|mkdir|rename|copy|trash|restore|upload-batch|upload(?:\/init|\/[^/]+(?:\/finish)?)?)$/.test(p);
    const fixtureTransfer=/^\/api\/(files\/(transfers(?:\/plans|\/[^/]+\/(?:execute|recover))?|copyjob(?:\/[^/]+)?)|storage\/plans\/[^/]+\/(execute|cancel|recover))$/.test(p);
    const fixtureTrash=/^\/api\/storage\/trash\/(restore|migration-plans(?:\/[^/]+\/(?:execute|recover))?)$/.test(p);
    const fixtureCatalog=p==='/api/file-catalog'||p==='/api/fans'||p==='/api/usb';
@@ -40,7 +40,7 @@ export function registerQaBoundary(app:Hono,root:string|null){
    const fixturePlatform=/^\/api\/(access\/tokens(?:\/[^/]+(?:\/rotate)?)?|project-hub\/[^/]+\/(diagnose|bindings)|backups\/(recovery-kit|policies(?:\/[^/]+(?:\/run)?)?|jobs\/[^/]+\/(restore|verify)))$/.test(p);
    // Onboarding and credential routes only write files inside the QA data dir.
    const fixtureDisks=/^\/api\/storage\/disks\/(visibility|plans(?:\/[^/]+\/execute)?)$/.test(p);
-   const fixtureOnboarding=/^\/api\/(onboarding\/(setup|complete|dismiss|check|reset)|auth\/(password|totp\/(setup|enable|disable)))$/.test(p);
+   const fixtureOnboarding=/^\/api\/(onboarding\/(setup|complete|dismiss|check|reset)|auth\/(password|totp\/(setup|enable|disable)|passkey\/login\/(options|verify)|passkeys(?:\/(options|verify|[A-Za-z0-9_-]+))?))$/.test(p);
    if(!safe&&!fixtureSessions&&!fixtureCatalog&&!fixtureTrash&&!fixtureTransfer&&!fixtureFile&&!fixtureLibrary&&!fixtureUploadLink&&!fixtureDocuments&&!fixtureAccounts&&!fixturePlatform&&!fixtureProject&&!fixtureAgentDoc&&!fixtureSoftwareIcons&&!fixtureOnboarding&&!fixtureDisks)return c.json({ok:false,error:'QA: mutación de host bloqueada por el servidor; usá pruebas con fixtures inyectadas'},403);
   }
   await next();

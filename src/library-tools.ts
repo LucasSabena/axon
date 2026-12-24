@@ -680,7 +680,7 @@ async function ensureWorkerFile(ctx: LibCtx): Promise<string> {
   return dest;
 }
 
-async function ensureAsr(engine: Engine, j?: Job): Promise<void> {
+async function ensureAsr(engine: Engine, j?: { cancelled?: boolean }): Promise<void> {
   if (await asrHealth(engine)) return;
   const pending = starting.get(engine);
   if (pending) return pending;
@@ -719,8 +719,8 @@ async function ensureAsr(engine: Engine, j?: Job): Promise<void> {
   return p;
 }
 
-interface Segment { start: number; end: number; text: string }
-interface Transcript {
+export interface Segment { start: number; end: number; text: string }
+export interface Transcript {
   name: string; engine: string; model: string; device?: string; language?: string | null;
   created: number; duration?: number; elapsed?: number; edited?: number; segments: Segment[];
 }
@@ -754,18 +754,23 @@ async function saveTranscript(tk: string, t: Transcript): Promise<void> {
 // or transcribing stages are deterministic — retrying only burns time.
 class TransientAsrError extends Error {}
 
-async function runTranscribe(j: Job, it: LibItem): Promise<void> {
-  const engine = (j.opts.engine === 'parakeet' ? 'parakeet' : 'whisper') as Engine;
-  const base = `http://127.0.0.1:${ENGINES[engine].port}`;
-  const opts = { model: j.opts.model, language: j.opts.language || null, task: j.opts.task, prompt: j.opts.prompt };
+export interface AsrProgress { stage?: string; pct: number; cancel?: () => void; cancelled?: boolean; note?: string }
+export interface AsrOptions { engine?: string; model?: string; language?: string | null; task?: string; prompt?: string }
 
+// Shared by the library job and the "Temporales" quick transcription: runs one
+// file (host path) through the on-demand worker, with one transparent retry.
+export async function transcribeHostFile(hostPath: string, o: AsrOptions, j: AsrProgress): Promise<Record<string, unknown>> {
+  const engine = (o.engine === 'parakeet' ? 'parakeet' : 'whisper') as Engine;
+  const base = `http://127.0.0.1:${ENGINES[engine].port}`;
+  const opts = { model: o.model, language: o.language || null, task: o.task, prompt: o.prompt };
+  await toolsCtx?.ready();
   const submitAndWait = async (): Promise<Record<string, unknown>> => {
     j.stage = 'starting';
     j.pct = 0;
     await ensureAsr(engine, j);
     let r: Response;
     try {
-      r = await fetch(`${base}/jobs`, { method: 'POST', headers: asrHeaders(engine), body: JSON.stringify({ path: it.p, opts }), signal: AbortSignal.timeout(30_000) });
+      r = await fetch(`${base}/jobs`, { method: 'POST', headers: asrHeaders(engine), body: JSON.stringify({ path: hostPath, opts }), signal: AbortSignal.timeout(30_000) });
     } catch (e) {
       throw new TransientAsrError(String((e as Error)?.message || e));
     }
@@ -820,6 +825,12 @@ async function runTranscribe(j: Job, it: LibItem): Promise<void> {
     }
   }
   if (!res) throw lastErr || new Error(j.cancelled ? 'cancelado' : 'falló la transcripción');
+  return res;
+}
+
+async function runTranscribe(j: Job, it: LibItem): Promise<void> {
+  const engine = (j.opts.engine === 'parakeet' ? 'parakeet' : 'whisper') as Engine;
+  const res = await transcribeHostFile(it.p, { engine, model: j.opts.model as string, language: (j.opts.language as string) || null, task: j.opts.task as string, prompt: j.opts.prompt as string }, j);
   const segs = (res.segments as Segment[]) || [];
   await saveTranscript(it.tk, {
     name: it.n,
@@ -837,6 +848,17 @@ async function runTranscribe(j: Job, it: LibItem): Promise<void> {
   j.state = 'done';
   j.pct = 100;
   toolsCtx.touched();
+}
+
+export async function asrInfo() {
+  const c = await getCaps();
+  return {
+    cuda: c.cuda,
+    engines: [
+      { id: 'whisper', label: ENGINES.whisper.label, available: c.whisper, models: [...ENGINES.whisper.models] as string[], note: c.whisper ? (c.cuda ? 'GPU' : 'CPU') : 'openai-whisper no está instalado' },
+      { id: 'parakeet', label: ENGINES.parakeet.label, available: c.uv, models: [...ENGINES.parakeet.models] as string[], note: c.uv ? 'CPU · 25 idiomas' : 'Necesita uv instalado' },
+    ],
+  };
 }
 
 // ---------- Transcript formats ----------

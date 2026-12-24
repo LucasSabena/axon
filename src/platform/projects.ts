@@ -1,3 +1,4 @@
+import { TMUX } from '../terminal';
 import { open, readdir } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
@@ -18,7 +19,7 @@ export interface HubSources {
   terminals?: () => Promise<{name:string;cwd:string}[]>;
 }
 export async function hubTerminals() {
-  const result=await hostExec("tmux list-panes -a -F '#{session_name}\t#{pane_current_path}'",{user:'user',timeoutMs:4000});
+  const result=await hostExec(`${TMUX} list-panes -a -F '#{session_name}\t#{pane_current_path}'`,{user:'user',timeoutMs:4000});
   if(!result.ok){if(/no server running|failed to connect|error connecting.*No such file/i.test(result.stderr))return [];throw new Error('Terminales no disponibles');}
   return result.stdout.split('\n').filter(Boolean).slice(0,200).map(line=>{const [name,cwd]=line.split('\t');return {name,cwd};}).filter(t=>t.name&&t.cwd);
 }

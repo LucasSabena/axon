@@ -3,6 +3,9 @@ import type { MiddlewareHandler } from 'hono';
 /** Binary blocks stay streamed by their upload service; control bodies are bounded before parsing. */
 export function requestBodyLimit(pathname: string, method: string): number | null {
   if (['GET', 'HEAD', 'OPTIONS'].includes(method)) return null;
+  if (pathname === '/axon-analytics/event') return 4096;
+  // The batch route reads and bounds its own packet.
+  if (method === 'PUT' && pathname === '/api/files/upload-batch') return null;
   if (method === 'PUT' && /^\/api\/(?:files\/upload\/[^/]+|library\/upload\/[^/]+|v1\/cloud\/uploads\/[^/]+)$/.test(pathname)) return null;
   // Public upload links stream blocks outside /api so they bypass cookie auth.
   if (method === 'PUT' && /^\/u\/[^/]+\/up\/[^/]+$/.test(pathname)) return null;

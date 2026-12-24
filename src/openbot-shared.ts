@@ -5,8 +5,33 @@ import { MaintenanceError } from './storage/types';
  * todo comando es fijo y toda entrada externa se valida y se cita antes de usarse. */
 
 export const DIR = '~/openbot-server';
-export const CONTAINER = /^[a-z0-9][a-z0-9_.-]{0,40}$/.test(process.env.OPENBOT_CONTAINER || '') ? process.env.OPENBOT_CONTAINER! : 'openbot';
-export const VOLUME = /^[a-z0-9][a-z0-9_.-]{0,40}$/.test(process.env.OPENBOT_VOLUME || '') ? process.env.OPENBOT_VOLUME! : 'openbot-data';
+
+/* OpenBot corre instalado directo en el host (instalador oficial `install-server.sh`, desde 2026-12-05):
+ * servicio de systemd `openbot.service`, usuario de sistema `openbot`, datos en /var/lib/openbot y el
+ * llavero en /srv/openbot-hosted. /data es un acceso directo a /var/lib/openbot, así que las rutas del
+ * contenedor viejo (/data/...) siguen sirviendo dentro de los scripts. */
+export const BOT_USER = 'openbot';
+export const DATA = '/var/lib/openbot';
+export const SERVICE = 'openbot.service';
+export const KEYRING_DIR = '/srv/openbot-hosted';
+/** Corre `script` en el entorno de OpenBot (usuario openbot, HOME=/var/lib/openbot). Reemplaza a `docker exec`; la entrada estándar pasa. */
+export const inBot = (script: string) => `sudo -n -u ${BOT_USER} -H sh -c ${q(script)}`;
+/** El comando oficial `openbot` (status, login, mobile-connect…), que se corre como el usuario del servicio. */
+export const botCli = (args: string) => `sudo -n -u ${BOT_USER} -H openbot ${args}`;
+/** Carpetas de backups: el disco de 2 TB es el destino normal; la local solo queda si el externo no estaba. */
+export const EXT_BACKUPS = '/mnt/DATOS/ia/openbot-backups';
+/** Lista las carpetas de backup (ruta completa), de la más vieja a la más nueva. */
+export const LIST_BACKUPS = `for d in ${DIR}/backups/2* ${EXT_BACKUPS}/2*; do [ -d "$d" ] && echo "\${d##*/} $d"; done | sort | cut -d' ' -f2-`;
+export const svc = (action: 'start' | 'stop' | 'restart') => `sudo -n systemctl ${action} ${SERVICE}`;
+/** Copia la base de OpenBot (y su WAL) a `dest` para leerla sin tocar la real. */
+export const copyDb = (dest: string, fail: string) =>
+  `sudo -n cat ${DATA}/.config/OpenBot/openbot.db > ${dest}/openbot.db 2>/dev/null || { ${fail}; }; sudo -n cat ${DATA}/.config/OpenBot/openbot.db-wal > ${dest}/openbot.db-wal 2>/dev/null || true`;
+/** Una línea con el formato que antes daba `docker inspect`: estado|salud|imagen|inicio|reinicios, o `missing`. */
+export const SERVICE_STATE_CMD = `if [ -x /opt/OpenBot/app/openbot ] && systemctl cat ${SERVICE} >/dev/null 2>&1; then `
+  + `A=$(systemctl show ${SERVICE} -p ActiveState --value); case "$A" in active) S=running;; activating|reloading) S=restarting;; deactivating) S=removing;; *) S=exited;; esac; `
+  + `T=$(systemctl show ${SERVICE} -p ActiveEnterTimestamp --value); `
+  + `echo "$S||openbot:$(openbot version 2>/dev/null | head -n 1)|$(date -u -d "$T" +%FT%TZ 2>/dev/null)|$(systemctl show ${SERVICE} -p NRestarts --value)"; `
+  + `else echo missing; fi`;
 export const b64 = (s: string) => Buffer.from(s).toString('base64');
 export const q = (s: string) => `'${s.replace(/'/g, `'"'"'`)}'`;
 // eslint-disable-next-line no-control-regex
@@ -22,7 +47,7 @@ export const sh = (command: string, timeoutMs = 60_000) => hostExec(command, { u
 /** Comando del host como root (solo para tocar el volumen de datos con el contenedor detenido). */
 export const asRoot = (command: string, timeoutMs = 60_000) => hostExec(command, { user: 'root', timeoutMs });
 
-/** Ruta del binario de OpenCode que OpenBot descargó dentro del contenedor (la versión cambia). */
+/** Ruta del binario de OpenCode que OpenBot descargó en sus datos (la versión cambia). */
 export const OPENCODE_BIN = 'B=$(echo /data/.config/OpenBot/provider-runtimes/opencode/linux-x64/*/bin/opencode)';
 export const BUN_BIN = 'BUN=$(find /data/.config/OpenBot/provider-runtimes/bun -type f -name bun -perm -u+x 2>/dev/null | head -n 1)';
 
@@ -40,7 +65,7 @@ export function clearHeavy(name?: string) { if (!name || heavy?.name === name) h
 /** Espera a que OpenBot responda `status` (servidor arriba). */
 export async function waitReady(seconds = 120): Promise<boolean> {
   for (let t = 0; t < seconds; t += 5) {
-    const r = await sh(`docker exec ${CONTAINER} openbot status >/dev/null 2>&1`, 20_000);
+    const r = await sh(`${botCli('status')} >/dev/null 2>&1`, 20_000);
     if (r.ok) return true;
     await sleep(5000);
   }
