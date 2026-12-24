@@ -2433,12 +2433,25 @@ export function registerLibraryRoutes(app: Hono,transfers?:FileTransfers,catalog
     const found: ReturnType<typeof publicItem>[] = [];
     const outside: string[] = [];
     const missing: string[] = [];
+    // Requested path → item id. A symlink resolves to its target, so the item's
+    // own path differs from the one the client asked for.
+    const resolved: Record<string, string> = Object.create(null);
+    const accept = (raw: string, it: Item) => {
+      if (!Object.values(resolved).includes(it.id)) found.push(publicItem(it));
+      resolved[raw] = it.id;
+    };
     for (const raw of paths) {
       const known = items.get(byPath.get(raw) || '');
-      if (known) { const fresh = await freshItem(known.id); if (fresh) { found.push(publicItem(fresh)); continue; } }
+      if (known) { const fresh = await freshItem(known.id); if (fresh) { accept(raw, fresh); continue; } }
       let p = await resolveInRoots(raw);
       if (!p) p = await addExtraFile(raw);
-      if (!p) { outside.push(raw); continue; }
+      if (!p) {
+        // A dangling link or deleted file is missing, not protected.
+        const gone = path.posix.isAbsolute(raw) && !raw.includes('\0')
+          && await stat(hostToContainer(path.posix.resolve(raw))).then(() => false, (e) => e?.code === 'ENOENT');
+        (gone ? missing : outside).push(raw);
+        continue;
+      }
       const st = await stat(hostToContainer(p)).catch(() => null);
       if (!st?.isFile()) { missing.push(raw); continue; }
       const it = await statItem(p, 'other');
@@ -2447,9 +2460,9 @@ export function registerLibraryRoutes(app: Hono,transfers?:FileTransfers,catalog
       saveIndex();
       if (['image', 'raw', 'video', 'audio'].includes(it.k)) exifBatch([it]).then(() => { touched(); saveIndex(); }).catch(() => {});
       else it.mx = 1;
-      found.push(publicItem(it));
+      accept(raw, it);
     }
-    return c.json({ ok: true, items: found, outside, missing, roots: state.roots, uploadRoot: state.uploadRoot });
+    return c.json({ ok: true, items: found, resolved, outside, missing, roots: state.roots, uploadRoot: state.uploadRoot });
   });
 
   app.get('/api/library/recent', async (c) => {

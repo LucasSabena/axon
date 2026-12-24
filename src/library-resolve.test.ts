@@ -10,7 +10,7 @@ test('library resolve indexes files under a root on demand and reports outside, 
   const sourceRoot = path.dirname(new URL(import.meta.url).pathname);
   const code = `
     import assert from 'node:assert/strict';
-    import {mkdir,writeFile} from 'node:fs/promises';
+    import {mkdir,writeFile,symlink} from 'node:fs/promises';
     import {Hono} from ${JSON.stringify(path.resolve('node_modules/hono/dist/index.js'))};
     import {initHostStorage} from ${JSON.stringify(path.join(sourceRoot,'host-storage.ts'))};
     const root=process.env.AXON_QA_ROOT,media=root+'/media',outside=root+'/elsewhere';
@@ -37,6 +37,18 @@ test('library resolve indexes files under a root on demand and reports outside, 
     assert.equal((await resolve(['../../etc/passwd'])).status,200);
     const escape=await (await resolve(['/proc/self/environ',outside+'/.env'])).json();
     assert.deepEqual(escape.items,[]);assert.equal(escape.outside.length,2);
+    // A delivery folder of symlinks: each link maps to its original and the whole selection can be shared.
+    const renders=outside+'/renders',entregas=outside+'/ENTREGAS';await mkdir(renders);await mkdir(entregas);
+    const links=[];
+    for(const n of ['a','b','c']){await writeFile(renders+'/'+n+'.mp4','video '+n);await symlink('../renders/'+n+'.mp4',entregas+'/'+n+'.mp4');links.push(entregas+'/'+n+'.mp4');}
+    await symlink('../renders/a.mp4',entregas+'/a-bis.mp4');await symlink('../renders/nada.mp4',entregas+'/roto.mp4');await symlink('/proc/self/environ',entregas+'/fuga.mp4');
+    const linked=await (await resolve([...links,entregas+'/a-bis.mp4',entregas+'/roto.mp4',entregas+'/fuga.mp4'])).json();
+    assert.deepEqual(linked.items.map(i=>i.p),['a','b','c'].map(n=>renders+'/'+n+'.mp4'));
+    assert.deepEqual(links.map(p=>linked.items.find(i=>i.id===linked.resolved[p])?.n),['a.mp4','b.mp4','c.mp4']);
+    assert.equal(linked.resolved[entregas+'/a-bis.mp4'],linked.resolved[links[0]]);
+    assert.deepEqual(linked.missing,[entregas+'/roto.mp4']);assert.deepEqual(linked.outside,[entregas+'/fuga.mp4']);
+    const shared=await (await app.request('/api/library/shares',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({ids:links.map(p=>linked.resolved[p]),title:'Entregas'})})).json();
+    assert.equal(shared.ok,true);assert.equal(shared.share.count,3);assert.equal(shared.share.missing,0);
     console.log(JSON.stringify({passed:true}));
     process.exit(0);
   `;

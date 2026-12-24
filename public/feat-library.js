@@ -3055,9 +3055,10 @@
     const r = await api('/api/library/resolve', { method: 'POST', body: { paths: wanted } });
     if (r.outside?.length) toast(`${r.outside.length === 1 ? 'Este archivo no se puede' : 'Estos archivos no se pueden'} usar con las herramientas (ubicación protegida)`, 'warn', '', 3500);
     mergeItems(r.items);
-    const items = wanted.map((p) => pathIndex().get(p)).filter(Boolean);
+    // Links resolve to their original, so match by the server's path → id map and not by the item's own path.
+    const items = [...new Set(wanted.map((p) => L.byId.get(r.resolved?.[p]) || pathIndex().get(p)).filter(Boolean))];
     if (r.missing?.length) toast(`${r.missing.length} archivo${r.missing.length === 1 ? '' : 's'} ya no existe${r.missing.length === 1 ? '' : 'n'}`, 'warn', '', 3000);
-    if (!items.length && wanted.length && !r.outside?.length) toast('Estos archivos no se pueden usar con las herramientas de la biblioteca', 'warn', '', 3500);
+    if (!items.length && wanted.length && !r.outside?.length && !r.missing?.length) toast('Estos archivos no se pueden usar con las herramientas de la biblioteca', 'warn', '', 3500);
     return items;
   }
   const withItems = (action, run) => async (paths, ...rest) => {
