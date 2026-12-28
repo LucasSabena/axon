@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'fs';
 import { readFile, readdir } from 'fs/promises';
 import * as path from 'path';
+import { LOGIN_VAR, LoginEnvironments, RESTORE_LOGIN, startupSignature } from './host-login';
 
 // Filesystem of the host, mounted read-only inside the container at /hostfs.
 // When running outside Docker (dev), host paths are accessible directly.
@@ -32,56 +33,65 @@ export interface HostResult {
 // 'user' is a token resolved to HOST_USER (the host's unprivileged account)
 type ExecUser = 'root' | 'user' | string;
 
-function buildArgv(command: string, user: ExecUser, timeoutSec = 0): string[] {
+interface HostCommand { argv: string[]; env?: Record<string, string | undefined> }
+
+const loginEnvironments = new LoginEnvironments({
+  signature: (user) => startupSignature(user, HOST_FS),
+  run: (user, command, snapshot) => runCaptured(wrapCommand(command, user, 15, snapshot), 25_000),
+});
+
+/** Runs in a plain bash that restores the user's login environment. `login`
+ * forces a real login shell, for commands the user wrote. */
+function buildCommand(command: string, user: ExecUser, timeoutSec = 0, login = false): HostCommand {
+  // Direct-host development inherits the developer's own environment.
+  if (ON_HOST && process.getuid?.() !== 0) return { argv: withTimeout(['bash', '-c', USER_PATH_EXPORT + command], timeoutSec) };
   const runAs = user === 'user' ? HOST_USER : user;
-  // `timeout(1)` bounds the REMOTE command, not just our local wrapper:
-  // SIGKILL on nsenter/runuser would orphan a still-running host process.
-  // Without --foreground the command gets its own process group, so the
-  // timeout kill reaches the whole tree.
-  const t = (argv: string[]) =>
-    timeoutSec > 0 ? ['timeout', '-k', '5s', `${timeoutSec}s`, ...argv] : argv;
-  if (ON_HOST) {
-    const amRoot = process.getuid?.() === 0;
-    if (amRoot) {
-      return runAs === 'root'
-        ? t(['bash', '-lc', command])
-        : ['runuser', '-u', runAs, '--', ...t(['bash', '-lc', USER_PATH_EXPORT + command])];
-    }
-    // Direct-host development uses the same process-group timeout as Docker.
-    // Killing bash alone leaves its children holding stdout and the request open.
-    return t(['bash', '-c', USER_PATH_EXPORT + command]);
-  }
-  if (runAs === 'root') {
-    return [...NSENTER, ...t(['bash', '-lc', command])];
-  }
-  return [...NSENTER, 'runuser', '-u', runAs, '--', ...t(['bash', '-lc', USER_PATH_EXPORT + command])];
+  const script = runAs === 'root' ? command : USER_PATH_EXPORT + command;
+  const snapshot = login ? null : loginEnvironments.peek(runAs);
+  return wrapCommand(snapshot === null ? script : RESTORE_LOGIN + script, runAs, timeoutSec, snapshot);
+}
+
+// `timeout(1)` bounds the REMOTE command, not just our local wrapper:
+// SIGKILL on nsenter/runuser would orphan a still-running host process.
+// Without --foreground the command gets its own process group, so the
+// timeout kill reaches the whole tree.
+function withTimeout(argv: string[], timeoutSec: number): string[] {
+  return timeoutSec > 0 ? ['timeout', '-k', '5s', `${timeoutSec}s`, ...argv] : argv;
+}
+
+function wrapCommand(script: string, runAs: string, timeoutSec: number, snapshot: string | null): HostCommand {
+  const shell = withTimeout(['bash', snapshot === null ? '-lc' : '-c', script], timeoutSec);
+  const argv = [...(ON_HOST ? [] : NSENTER), ...(runAs === 'root' ? [] : ['runuser', '-u', runAs, '--']), ...shell];
+  return snapshot === null ? { argv } : { argv, env: { ...process.env, [LOGIN_VAR]: snapshot } };
+}
+
+async function runCaptured({ argv, env }: HostCommand, killAfterMs: number): Promise<Omit<HostResult, 'command'>> {
+  const proc = Bun.spawn(argv, { stdout: 'pipe', stderr: 'pipe', ...(env && { env }) });
+  const timer = setTimeout(() => {
+    try { proc.kill('SIGKILL'); } catch { /* already gone */ }
+  }, killAfterMs);
+  try {
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    return { ok: code === 0, code, stdout, stderr };
+  } finally { clearTimeout(timer); }
 }
 
 export async function hostExec(
   command: string,
-  opts: { user?: ExecUser; timeoutMs?: number } = {}
+  opts: { user?: ExecUser; timeoutMs?: number; login?: boolean } = {}
 ): Promise<HostResult> {
   const user = opts.user ?? 'root';
   const timeoutMs = opts.timeoutMs ?? 60_000;
-  // The remote `timeout` is the real bound; the local kill is only a backstop
-  // (fires after the host-side wrapper should already have reaped the group).
-  const argv = buildArgv(command, user, Math.ceil(timeoutMs / 1000));
   try {
-    const proc = Bun.spawn(argv, { stdout: 'pipe', stderr: 'pipe' });
-    // Remote `timeout -k 5s` force-kills its group at ceil(timeoutMs)+5s; a
-    // closer local kill would reap `timeout` itself and orphan a TERM-ignoring
-    // remote command unbounded — keep the backstop past the remote deadline.
-    const timer = setTimeout(() => {
-      try { proc.kill('SIGKILL'); } catch { /* already gone */ }
-    }, timeoutMs + 10_000);
-    try {
-      const [stdout, stderr, code] = await Promise.all([
-        new Response(proc.stdout).text(),
-        new Response(proc.stderr).text(),
-        proc.exited,
-      ]);
-      return { ok: code === 0, code, stdout, stderr, command };
-    } finally { clearTimeout(timer); }
+    // The remote `timeout` is the real bound and force-kills its group 5 s
+    // after the deadline; a closer local kill would reap `timeout` itself and
+    // orphan a TERM-ignoring remote command unbounded.
+    const wrapped = buildCommand(command, user, Math.ceil(timeoutMs / 1000), opts.login);
+    return { ...(await runCaptured(wrapped, timeoutMs + 10_000)), command };
   } catch (err) {
     return { ok: false, code: -1, stdout: '', stderr: String(err), command };
   }
@@ -112,12 +122,14 @@ function stampSpawn(proc: HostProc): HostProc {
 // Spawn a long-running / streaming command on the host.
 export function hostSpawn(
   command: string,
-  opts: { user?: ExecUser; timeoutSec?: number } = {}
+  opts: { user?: ExecUser; timeoutSec?: number; login?: boolean } = {}
 ): ReturnType<typeof Bun.spawn> {
   // setsid makes the wrapper a session/group leader so killHostProc reaches
   // the whole remote tree; proc.kill() alone would orphan host children of
   // the killed bash (same rationale as boundedCommand).
-  return stampSpawn(Bun.spawn(['setsid', ...buildArgv(command, opts.user ?? 'root', opts.timeoutSec ?? 0)], {
+  const { argv, env } = buildCommand(command, opts.user ?? 'root', opts.timeoutSec ?? 0, opts.login);
+  return stampSpawn(Bun.spawn(['setsid', ...argv], {
+    ...(env && { env }),
     stdout: 'pipe',
     stderr: 'pipe',
   }));
@@ -129,7 +141,9 @@ export function hostSpawnInteractive(
   command: string,
   opts: { user?: ExecUser } = {}
 ): ReturnType<typeof Bun.spawn> {
-  return stampSpawn(Bun.spawn(['setsid', ...buildArgv(command, opts.user ?? 'user')], {
+  const { argv, env } = buildCommand(command, opts.user ?? 'user');
+  return stampSpawn(Bun.spawn(['setsid', ...argv], {
+    ...(env && { env }),
     stdin: 'pipe',
     stdout: 'pipe',
     stderr: 'pipe',

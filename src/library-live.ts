@@ -1,5 +1,4 @@
-import { watch, type FSWatcher, type Stats } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { readFileSync, watch, type FSWatcher, type Stats } from 'node:fs';
 import { createHash } from 'node:crypto';
 import * as path from 'node:path';
 
@@ -7,6 +6,16 @@ import * as path from 'node:path';
 // Keep sub-millisecond precision; path IDs remain stable across replacements.
 export function libraryFileVersion(st: Stats): string {
   return createHash('sha1').update(`${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`).digest('hex').slice(0, 20);
+}
+
+// Folders beyond the limit only refresh with the periodic scan. The kernel's
+// allowance is shared with every other program of the same user: take a small
+// part of it, though never less than the 8192 used before.
+export function watchLimit(kernelMax = kernelWatches()): number {
+  return Math.max(8192, Math.min(65_536, Math.floor(kernelMax / 8)));
+}
+function kernelWatches(): number {
+  try { return Number(readFileSync('/proc/sys/fs/inotify/max_user_watches', 'utf8')) || 0; } catch { return 0; }
 }
 
 // Watch directories rather than file inodes: atomic saves replace the inode.
@@ -19,24 +28,28 @@ export class LibraryLiveWatch {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private running = false;
   private closed = false;
+  // Past this many changes, one full scan costs less than checking each path.
+  private readonly queueLimit: number;
 
   constructor(private toContainer: (p: string) => string,
     private changed: (paths: string[] | null) => Promise<void>,
-    private delay = 500, private limit = 8192) {}
+    private delay = 500, private limit = watchLimit()) { this.queueLimit = Math.min(limit, 8192); }
 
-  async sync(directories: Set<string>): Promise<void> {
+  /** `directories` maps each folder to its `device:inode`, as the scan read it. */
+  async sync(directories: Map<string, string>): Promise<void> {
     if (this.closed) return;
-    const desired = new Set([...directories].slice(0, this.limit));
+    const desired = new Map([...directories].slice(0, this.limit));
     for (const [dir, entry] of this.watches) if (!desired.has(dir)) {
       entry.watcher.close(); this.watches.delete(dir);
     }
-    for (const dir of desired) {
-      const st = await stat(this.toContainer(dir)).catch(() => null);
-      const identity = st?.isDirectory() ? `${st.dev}:${st.ino}` : '';
+    let added = 0;
+    for (const [dir, identity] of desired) {
       const previous = this.watches.get(dir);
       if (previous && previous.identity === identity) continue;
       previous?.watcher.close(); this.watches.delete(dir);
-      if (!identity || this.closed) continue;
+      // The first scan adds thousands: let other requests through.
+      if (++added % 256 === 0) await new Promise((resolve) => setImmediate(resolve));
+      if (this.closed) return;
       try {
         const watcher = watch(this.toContainer(dir), { persistent: false }, (_event, name) => {
           this.queue(name ? path.posix.join(dir, String(name)) : dir);
@@ -52,7 +65,7 @@ export class LibraryLiveWatch {
   private queue(p: string): void {
     if (this.closed) return;
     if (!this.dirty.has(p)) {
-      if (this.dirty.size < this.limit) this.dirty.add(p);
+      if (this.dirty.size < this.queueLimit) this.dirty.add(p);
       else this.overflow = true;
     }
     if (this.timer) clearTimeout(this.timer);

@@ -308,6 +308,7 @@ export async function installDeps(project: Project): Promise<{ ok: boolean; outp
   try{await resolveHostPath(project.cwd,{directory:true,fresh:true});}catch(e){return {ok:false,command,error:e instanceof Error?e.message:'Disco no disponible'};}
   const res = await hostExec(`cd ${shq(project.cwd)} && ${command} 2>&1`, {
     user: 'user',
+    login: true,
     timeoutMs: 10 * 60_000,
   });
   return { ok: res.ok, output: res.stdout, error: res.ok ? undefined : res.stderr || `exit ${res.code}`, command };

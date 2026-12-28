@@ -238,7 +238,8 @@ async function execute(job: Job, steps: JobStep[], options: RunJobOptions = {}) 
     user: ProgramStep['user'],
     timeoutMs: number
   ): Promise<{ code: number; timedOut: boolean }> => {
-    const proc = hostSpawn(cmd, { user });
+    // Scripts and installers are the user's own commands: give them a full login shell.
+    const proc = hostSpawn(cmd, { user, login: true });
     activeProcs.set(job.id, proc);
     let timedOut = false;
     const timer =

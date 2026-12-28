@@ -5,7 +5,7 @@ import { recordEvent } from './events';
 
 // ---------- Live log streaming over WebSocket ----------
 // One spawned tailer per socket. The spawned chain (nsenter → runuser →
-// bash -lc) ends in `exec <cmd>`, which collapses the whole thing into a
+// bash) ends in `exec <cmd>`, which collapses the whole thing into a
 // single host process — proc.kill() therefore tears it down directly.
 // Each command also embeds a unique PMLOG=<uuid> marker so stopLogsSocket
 // can sweep stragglers targeted-ly if any layer ever forks (runuser/su):

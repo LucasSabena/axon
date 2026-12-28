@@ -23,6 +23,7 @@ import { recordEvent } from './events';
 import { notify } from './notify';
 import { playbackEncoding } from './media-playback';
 import { LibraryLiveWatch, libraryFileVersion } from './library-live';
+import { scanRoot, type LibraryTree } from './library-scan';
 
 // ---------------------------------------------------------------------------
 // BIBLIOTECA — media library over host folders + temporary public share links.
@@ -254,19 +255,31 @@ function saveState(bumpRev = true): void {
   }, 800);
 }
 
+// Tests shorten the wait.
+const INDEX_SAVE_MS = Number(process.env.AXON_LIBRARY_SAVE_MS) || 5000;
 function saveIndex(): void {
   if (indexTimer) return;
   indexTimer = setTimeout(() => {
     indexTimer = null;
-    const snapshot=JSON.stringify({scannedAt,items:[...items.values()]});
     indexWriteQueue=indexWriteQueue.then(async()=>{
       try {
         await mkdir(LIB_DIR, { recursive: true });
-        await writeFile(INDEX_FILE + '.tmp', snapshot, 'utf-8');
+        await writeFile(INDEX_FILE + '.tmp', await indexSnapshot(), 'utf-8');
         await fsRename(INDEX_FILE + '.tmp', INDEX_FILE);
       } catch (e) { console.error('library index save', e); }
     });
-  }, 5000);
+  }, INDEX_SAVE_MS);
+}
+
+// Serializing a large index at once would freeze every other request for
+// hundreds of milliseconds. Later edits schedule their own save.
+async function indexSnapshot(): Promise<string> {
+  const list = [...items.values()], parts: string[] = [];
+  for (let i = 0; i < list.length; i += 2000) {
+    parts.push(list.slice(i, i + 2000).map((it) => JSON.stringify(it)).join(','));
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  return `{"scannedAt":${scannedAt},"items":[${parts.join(',')}]}`;
 }
 
 // Bumped on every change that affects GET /api/library (ETag).
@@ -447,58 +460,30 @@ async function scan(): Promise<void> {
 }
 async function scanOnce(): Promise<void> {
   scanning = true;
-  const t0 = Date.now();
+  const t0 = performance.now();
+  // Longest time other requests had to wait during the scan, for the log.
+  let pause = 0, lastBeat = t0;
+  const heartbeat = setInterval(() => { const now = performance.now(); pause = Math.max(pause, now - lastBeat - 50); lastBeat = now; }, 50);
   try {
-    const found = new Map<string, Item>();
-    const foundDirs = new Set<string>();
-    const staleParts: string[] = [];
+    const tree: LibraryTree<Item> = { files: new Map(), folders: new Map(), parts: [] };
+    const found = tree.files;
     const roots = [...new Set([state.uploadRoot, ...state.roots])];
     const mapper = { toContainer: hostToContainer, toHost: containerToHost };
     const realRoots = await canonicalRoots(roots, mapper);
-    const visited=new Set<string>();
+    const visited = new Set<string>();
     for (const root of roots) {
       try{await hostVolumes.roots(root);}catch{for(const it of items.values())if(under(it.p,root))found.set(it.p,it);continue;}
       const anyKind = root === state.uploadRoot;
-      const stack = [root.replace(/\/+$/, '')];
-      while (stack.length && found.size < MAX_ITEMS) {
-        const dir = stack.pop()!;
-        let ents;
-        try{await hostVolumes.roots(dir);const ds=await stat(hostToContainer(dir));const key=ds.dev+':'+ds.ino;if(visited.has(key))continue;visited.add(key);}catch{continue;}
-        try { ents = await readdir(hostToContainer(dir), { withFileTypes: true }); } catch { continue; }
-        foundDirs.add(dir);
-        const files: string[] = [];
-        const links: string[] = [];
-        for (const d of ents) {
-          if (d.name.startsWith('.')) {
-            if (d.name.endsWith('.axonpart')) staleParts.push(`${dir}/${d.name}`);
-            continue;
-          }
-          const hp = `${dir}/${d.name}`;
-          if (d.isDirectory()) {
-            if (!SKIP_DIRS.has(d.name) && hp !== cacheHost) stack.push(hp);
-          } else if (d.isSymbolicLink() && KIND_BY_EXT[extOf(d.name)]) {
-            links.push(hp);
-          } else if (d.isFile() && (anyKind || KIND_BY_EXT[extOf(d.name)])) {
-            if (!found.has(hp)) files.push(hp);
-          }
-        }
-        for (let i = 0; i < links.length; i += 64) {
-          const accepted = await Promise.all(links.slice(i, i + 64).map(async hp =>
-            await canonicalLibraryFile(hp, roots, realRoots, mapper) ? hp : null));
-          files.push(...accepted.filter((p): p is string => !!p && !found.has(p)));
-        }
-        for (let i = 0; i < files.length; i += 64) {
-          const batch = await Promise.all(files.slice(i, i + 64).map((hp) => statItem(hp, anyKind ? 'other' : undefined)));
-          for (const it of batch) {
-            if (!it) continue;
-            const prevId = byPath.get(it.p);
-            const prev = prevId ? items.get(prevId) : undefined;
-            if (prev && prev.tk === it.tk && prev.s === it.s && prev.m === it.m) {
-              found.set(it.p, { ...prev, tk: it.tk, k: it.k });
-            } else found.set(it.p, it);
-          }
-        }
-      }
+      const wants = (name: string) => !!KIND_BY_EXT[extOf(name)];
+      await scanRoot<Item>(root, {
+        toContainer: hostToContainer,
+        available: (dir) => hostVolumes.roots(dir),
+        skip: (name, p) => SKIP_DIRS.has(name) || p === cacheHost,
+        wantsFile: (name) => anyKind || wants(name),
+        wantsLink: wants,
+        acceptLink: async (p) => !!await canonicalLibraryFile(p, roots, realRoots, mapper),
+        read: (p) => statItem(p, anyKind ? 'other' : undefined),
+      }, tree, visited, MAX_ITEMS);
     }
     const liveExtras: string[] = [];
     for (const hp of state.extras || []) {
@@ -507,37 +492,47 @@ async function scanOnce(): Promise<void> {
       const it = await statItem(hp, 'other');
       if (!it) continue;
       liveExtras.push(hp);
-      const prev = items.get(it.id);
-      found.set(hp, prev && prev.tk === it.tk && prev.s === it.s && prev.m === it.m ? { ...prev, tk: it.tk, k: it.k } : it);
+      found.set(hp, it);
     }
     if (state.extras && liveExtras.length !== state.extras.length) { state.extras = liveExtras; saveState(); }
     // Part files whose upload never finished and whose tracker was lost on a
     // restart get swept once they're a day old.
     const tracked = new Set([...uploads.values()].map((u) => u.part));
-    for (const hp of staleParts) {
+    for (const hp of tree.parts) {
       if (tracked.has(hp)) continue;
       const st = await stat(hostToContainer(hp)).catch(() => null);
       if (st?.isFile() && st.mtimeMs < Date.now() - 24 * 3600_000)
         hostExec(`rm -f -- ${shq(hp)}`, { user: 'user', timeoutMs: 5000 }).catch(() => {});
     }
+    const foundDirs = new Set(tree.folders.keys());
     const changed = foundDirs.size !== directories.size || [...foundDirs].some(p => !directories.has(p)) || found.size !== items.size || [...found.values()].some(it => {
       const previous = items.get(it.id);
       return !previous || previous.tk !== it.tk || previous.k !== it.k || previous.m !== it.m || previous.s !== it.s;
     });
     directories = foundDirs;
     if (changed) {
+      const next = [...found.values()].map(keepMetadata);
       items.clear(); byPath.clear();
-      for (const it of found.values()) putItem(it);
+      for (const it of next) putItem(it);
       rev++;
     }
     scannedAt = Date.now();
-    await liveWatch.sync(directories);
-    saveIndex();
-    console.log(`[library] scan: ${items.size} items in ${Date.now() - t0} ms`);
+    const read = performance.now();
+    await liveWatch.sync(tree.folders);
+    if (changed) saveIndex();
+    const ms = (from: number, to = performance.now()) => Math.round(to - from);
+    console.log(`[library] scan: ${items.size} items in ${ms(t0)} ms (lectura ${ms(t0, read)}, vigilancia ${ms(read)}, mayor pausa ${Math.round(pause)})`);
   } finally {
+    clearInterval(heartbeat);
     scanning = false;
   }
   runMetaPass().catch((e) => console.error('library meta', e));
+}
+
+// An unchanged file keeps what exiftool already read from it.
+function keepMetadata(it: Item): Item {
+  const prev = items.get(it.id);
+  return prev && prev.tk === it.tk && prev.s === it.s && prev.m === it.m ? { ...prev, tk: it.tk, k: it.k } : it;
 }
 
 // Revalidate individual resources on access, even before a watch/poll fires.
@@ -557,9 +552,7 @@ async function freshItem(id: string): Promise<Item | undefined> {
   if (!current) { dropItem(id); saveIndex(); return undefined; }
   if (current.tk === previous.tk) return previous;
   putItem(current); saveIndex();
-  if (['image', 'raw', 'video', 'audio'].includes(current.k)) {
-    exifBatch([current]).then(() => { touched(); saveIndex(); }).catch(() => {});
-  } else current.mx = 1;
+  queueMetadata(current);
   return current;
 }
 
@@ -636,6 +629,29 @@ async function exifBatch(batch: Item[]): Promise<void> {
   }
 }
 
+const HAS_METADATA = new Set<Kind>(['image', 'raw', 'video', 'audio']);
+const metaQueue = new Map<string, Item>();
+let metaDraining = false;
+
+// An export or a render touches hundreds of files at once. One exiftool reads
+// them in batches, instead of one process per file all at the same time.
+function queueMetadata(it: Item): void {
+  if (!HAS_METADATA.has(it.k)) { it.mx = 1; return; }
+  metaQueue.set(it.id, it);
+  if (metaDraining) return;
+  metaDraining = true;
+  void (async () => {
+    await Bun.sleep(250);
+    while (metaQueue.size) {
+      const batch = [...metaQueue.values()].slice(0, 250);
+      for (const queued of batch) metaQueue.delete(queued.id);
+      await exifBatch(batch).catch(() => {});
+      touched(); saveIndex();
+    }
+    metaDraining = false;
+  })();
+}
+
 let metaFlight: Promise<void> | null = null;
 let metaAgain = false;
 function runMetaPass(): Promise<void> {
@@ -649,6 +665,8 @@ function runMetaPass(): Promise<void> {
 }
 
 async function runMetaOnce(): Promise<void> {
+  // Nothing new since the last pass: leave the index and its file alone.
+  if (!items.values().some((it) => !it.mx)) return;
   const groups = new Map<string,Item[]>();
   for(const it of items.values()){const group=groups.get(it.tk)||[];group.push(it);groups.set(it.tk,group);}
   const metadata = (it:Item) => ({mx:it.mx,t:it.t,w:it.w,h:it.h,d:it.d,c:it.c});
@@ -656,7 +674,7 @@ async function runMetaOnce(): Promise<void> {
   for(const group of groups.values()){
     const ready=group.find(it=>it.mx);
     if(ready)for(const it of group)Object.assign(it,metadata(ready));
-    else if(['image','raw','video','audio'].includes(group[0].k))todo.push(group[0]);
+    else if(HAS_METADATA.has(group[0].k))todo.push(group[0]);
   }
   metaPending = todo.length;
   for (let i = 0; i < todo.length; i += 250) {
@@ -668,7 +686,7 @@ async function runMetaOnce(): Promise<void> {
     saveIndex();
   }
   // Non-media kinds never get exif — mark them so they don't re-queue.
-  for (const it of items.values()) if (!it.mx && !['image', 'raw', 'video', 'audio'].includes(it.k)) it.mx = 1;
+  for (const it of items.values()) if (!it.mx && !HAS_METADATA.has(it.k)) it.mx = 1;
   metaPending = 0;
   saveIndex();
 }
@@ -2135,8 +2153,7 @@ async function addPathToIndex(hp: string, carry?: Partial<Item>): Promise<Item |
   if (carry?.t) it.t = carry.t;
   putItem(it);
   saveIndex();
-  if (['image', 'raw', 'video', 'audio'].includes(it.k)) exifBatch([it]).then(() => saveIndex()).catch(() => {});
-  else it.mx = 1;
+  queueMetadata(it);
   return it;
 }
 
@@ -2458,8 +2475,7 @@ export function registerLibraryRoutes(app: Hono,transfers?:FileTransfers,catalog
       if (!it) { missing.push(raw); continue; }
       putItem(it);
       saveIndex();
-      if (['image', 'raw', 'video', 'audio'].includes(it.k)) exifBatch([it]).then(() => { touched(); saveIndex(); }).catch(() => {});
-      else it.mx = 1;
+      queueMetadata(it);
       accept(raw, it);
     }
     return c.json({ ok: true, items: found, resolved, outside, missing, roots: state.roots, uploadRoot: state.uploadRoot });
