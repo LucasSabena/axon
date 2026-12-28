@@ -160,6 +160,43 @@ class NativeContract(unittest.TestCase):
             (root/"hicolor/scalable/apps/escape.svg").symlink_to("/etc/passwd")
             self.assertIsNone(host.resolve_icon("escape",[tmp]));self.assertIsNone(host.resolve_icon("../tool",[tmp]))
 
+    def test_icon_lookups_read_each_folder_once_and_keep_their_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first,second=pathlib.Path(tmp)/"first",pathlib.Path(tmp)/"second"
+            for folder in ["first/hicolor/48x48/apps","first/hicolor/scalable/apps","second/hicolor/scalable/apps/nested"]:(pathlib.Path(tmp)/folder).mkdir(parents=True)
+            for file in ["first/hicolor/48x48/apps/both.png","first/hicolor/scalable/apps/both.svg","second/hicolor/scalable/apps/both.svg","second/hicolor/scalable/apps/later.svg","second/hicolor/scalable/apps/nested/deep.svg","second/loose.png"]:(pathlib.Path(tmp)/file).write_text("icon")
+            listings={}
+            with patch.object(host.os,"listdir",side_effect=os.listdir) as listdir:
+                found=[host.resolve_icon(name,[first,second],"hicolor",listings) for name in ["both","later","nested/deep","loose","missing"]*3]
+            self.assertEqual(found[:5],[str(first/"hicolor/48x48/apps/both.png"),str(second/"hicolor/scalable/apps/later.svg"),str(second/"hicolor/scalable/apps/nested/deep.svg"),str(second/"loose.png"),None])
+            self.assertEqual(found,found[:5]*3)
+            asked=[str(call.args[0]) for call in listdir.call_args_list]
+            self.assertEqual(len(asked),len(set(asked)))
+
+    def test_icon_folder_that_cannot_be_listed_is_still_checked_file_by_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            icon=pathlib.Path(tmp)/"hicolor/scalable/apps/tool.svg";icon.parent.mkdir(parents=True);icon.write_text("icon")
+            with patch.object(host.os,"listdir",side_effect=PermissionError):
+                self.assertEqual(host.resolve_icon("tool",[tmp]),str(icon))
+                self.assertIsNone(host.resolve_icon("missing",[tmp]))
+
+    def test_integrations_ask_for_all_their_debian_owners_in_one_query(self):
+        ctx={"uid":42,"user":"any","home":"/srv/home","env":{}}
+        paths={"gh":"/usr/bin/gh","pipx":"/usr/bin/pipx","bun":"/srv/home/.bun/bin/bun"}
+        queries=[]
+        def command(argv,*a,**k):
+            if argv[:2]==["dpkg-query","-W"]:return "gh\tinstalled\t2.0\tamd64\tGitHub\tgh\t\npipx:amd64\tinstalled\t1.0\tamd64\tPipx\tpipx\t\n"
+            if argv[:2]==["dpkg-query","-S"]:
+                queries.append(argv[2:]);self.assertIn(1,k["accepted"])
+                return "gh: /usr/bin/gh\npipx:amd64: /usr/bin/pipx\n"
+            return ""
+        tools={**paths,"dpkg-query":"/usr/bin/dpkg-query","apt-get":"/usr/bin/apt-get"}
+        integrations=[{"id":"i-"+name,"name":name.upper(),"binary":name} for name in [*paths,"absent","../bad"]]
+        with patch.object(host,"context",return_value=ctx),patch.object(host,"tool",side_effect=lambda name,*_:tools.get(name) if name!="bun" or _ else None),patch.object(host,"command",side_effect=command),patch.object(host,"enrich"),patch.object(host,"local_executables"):
+            rows=host.scan({"user":"any","integrations":integrations})["installations"]
+        self.assertEqual(queries,[sorted(paths.values())])
+        self.assertEqual({r["integrationId"]:(r["manager"],r["packageName"],r["executablePath"]) for r in rows if r.get("integrationId")},{"i-gh":("apt","gh","/usr/bin/gh"),"i-pipx":("apt","pipx:amd64","/usr/bin/pipx"),"i-bun":("manual","bun","/srv/home/.bun/bin/bun")})
+
     def test_native_lock_blocks_a_second_instance(self):
         with tempfile.TemporaryDirectory() as tmp,patch.object(host,"lock_directory",return_value=pathlib.Path(tmp)):
             handles=host.acquire(["apt:system:root:/"])

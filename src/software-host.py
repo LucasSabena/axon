@@ -116,6 +116,17 @@ def attach_updates(rows, candidates, held=()):
         row["reason"] = "Retenido por el gestor" if row["updateState"] == "held" else "" if target else "Sin actualizaciones en los índices consultados"
 
 
+def package_owners(files):
+    """Debian package that installed each file. One query reads the whole dpkg
+    database, so it costs the same for one file as for all of them."""
+    owners = {}
+    if not files or not tool("dpkg-query"): return owners
+    for line in command(["dpkg-query", "-S"] + files, timeout=12, accepted=(0, 1)).splitlines():
+        package, separator, filename = line.partition(": ")
+        if separator: owners[filename] = package.split(":")[0]
+    return owners
+
+
 def package_bins(info):
     folder = info.get("path")
     if not folder: return []
@@ -410,23 +421,25 @@ def scan(req):
         src = source("asdf", "user", ctx, ctx["home"], True)
         src.update(updateState="unsupported", note="Gestor detectado; adaptador de inventario no habilitado")
         sources.append(src)
+    light = bool(req.get("light"))
+    integrations = [item for item in ([] if light else req.get("integrations", [])) if re.fullmatch(r"[A-Za-z0-9_.+-]+", item.get("binary", ""))]
+    executables = {item["binary"]: tool(item["binary"], ctx) for item in integrations}
+    owners = None if req.get("managers") or not integrations else pool.submit(package_owners, sorted({p for p in executables.values() if p}))
     for task in pending: task.result()
     pool.shutdown()
-    light = bool(req.get("light"))
     # Version checks reuse known desktop metadata, rather than rescanning icons.
     if not updates and not light: enrich(rows, ctx, req.get("settings", {}), sources)
     if not req.get("managers") and not light: local_executables(rows, ctx, req.get("settings", {}), sources)
     # Optional integration metadata enriches records; it never limits enumeration.
-    for item in req.get("integrations", []) if not light else ():
-        binary = item.get("binary", "")
-        if not re.fullmatch(r"[A-Za-z0-9_.+-]+", binary): continue
-        executable = tool(binary, ctx)
+    for item in integrations:
+        binary = item["binary"]
+        executable = executables[binary]
         matches = [p for p in rows if item.get("package") == p["packageName"] or binary in p["executables"]]
         if not matches and executable and not req.get("managers"):
-            for manager, args in [("apt", ["dpkg-query", "-S", executable]), ("dnf", ["rpm", "-qf", "--qf", "%{NAME}", executable]), ("pacman", ["pacman", "-Qqo", executable])]:
+            for manager, args in [("apt", ["dpkg-query"]), ("dnf", ["rpm", "-qf", "--qf", "%{NAME}", executable]), ("pacman", ["pacman", "-Qqo", executable])]:
                 if not tool(args[0]): continue
                 try:
-                    owner = command(args, timeout=3).strip().split(": ", 1)[0].split(":")[0]
+                    owner = owners.result().get(executable) if manager == "apt" else command(args, timeout=3).strip().split(": ", 1)[0].split(":")[0]
                     matches = [p for p in rows if p["manager"] == manager and p["packageName"].split(":")[0] == owner]
                 except RuntimeError: continue
                 if matches: break
@@ -489,8 +502,35 @@ def icon_root(directory):
     return pathlib.Path(directory).resolve()
 
 
-def resolve_icon(name, roots, theme="hicolor"):
+ICON_EXTENSIONS = ["", ".svg", ".png", ".webp", ".xpm"]
+
+
+def folder_names(folder, listings):
+    """Names inside a folder, or None when it exists but can't be listed."""
+    key = str(folder)
+    if key not in listings:
+        try: listings[key] = frozenset(os.listdir(key))
+        except (FileNotFoundError, NotADirectoryError): listings[key] = frozenset()
+        except OSError: listings[key] = None
+    return listings[key]
+
+
+def theme_folders(directory, listings):
+    """The theme's folders that hold something, in lookup order."""
+    key = (str(directory), "theme")
+    if key not in listings:
+        dirs = icon_theme(str(directory)).get("Icon Theme", "Directories", fallback="").split(",")
+        dirs = sorted(set(dirs + ["scalable/apps", "128x128/apps", "64x64/apps", "48x48/apps", "256x256/apps"]))
+        folders = [directory / child for child in dirs if not child.startswith("/") and ".." not in pathlib.PurePath(child).parts]
+        listings[key] = [folder for folder in folders if folder_names(folder, listings) != frozenset()]
+    return listings[key]
+
+
+def resolve_icon(name, roots, theme="hicolor", listings=None):
+    """`listings` remembers folder contents between lookups of one scan. Themes have
+    hundreds of folders: asking the disk for every possible file took seconds."""
     if not name or "\x00" in name or ".." in pathlib.PurePath(name).parts: return None
+    if listings is None: listings = {}
     roots = [pathlib.Path(p) for p in roots]
     def valid(file):
         try:
@@ -500,6 +540,13 @@ def resolve_icon(name, roots, theme="hicolor"):
             if any(real.is_relative_to(icon_root(str(root))) for root in roots): return str(real)
         except OSError: pass
         return None
+    def inside(folder):
+        names = folder_names(folder, listings)
+        for ext in ICON_EXTENSIONS:
+            if names is not None and "/" not in name and name + ext not in names: continue
+            found = valid(folder / (name + ext))
+            if found: return found
+        return None
     if name.startswith("/"): return valid(pathlib.Path(name))
     visited = set()
     def lookup(current):
@@ -507,15 +554,10 @@ def resolve_icon(name, roots, theme="hicolor"):
         visited.add(current)
         for root in roots:
             directory = root / current
-            cfg = icon_theme(str(directory))
-            dirs = cfg.get("Icon Theme", "Directories", fallback="").split(",")
-            dirs = sorted(set(dirs + ["scalable/apps", "128x128/apps", "64x64/apps", "48x48/apps", "256x256/apps"]))
-            for child in dirs:
-                if child.startswith("/") or ".." in pathlib.PurePath(child).parts: continue
-                for ext in ["", ".svg", ".png", ".webp", ".xpm"]:
-                    found = valid(directory / child / (name + ext))
-                    if found: return found
-            for parent in cfg.get("Icon Theme", "Inherits", fallback="").split(","):
+            for folder in theme_folders(directory, listings):
+                found = inside(folder)
+                if found: return found
+            for parent in icon_theme(str(directory)).get("Icon Theme", "Inherits", fallback="").split(","):
                 if parent and re.fullmatch(r"[A-Za-z0-9_.-]+", parent):
                     found = lookup(parent)
                     if found: return found
@@ -523,9 +565,8 @@ def resolve_icon(name, roots, theme="hicolor"):
     found = lookup(theme) or lookup("hicolor") or lookup("Adwaita") or lookup("Yaru") or lookup("gnome")
     if found: return found
     for root in roots:
-        for ext in ["", ".svg", ".png", ".webp", ".xpm"]:
-            found = valid(root / (name + ext))
-            if found: return found
+        found = inside(root)
+        if found: return found
     return None
 
 
@@ -554,14 +595,10 @@ def enrich(rows, ctx, settings, sources):
     directories = [data + "/applications", data + "/flatpak/exports/share/applications", "/usr/local/share/applications", "/usr/share/applications", "/var/lib/flatpak/exports/share/applications", "/var/lib/snapd/desktop/applications"]
     directories += [src["root"] + "/exports/share/applications" for src in sources if src["manager"] == "flatpak" and src.get("root")]
     entries, warnings = desktop_entries(directories)
+    listings = {}
     owners = {}
-    if tool("dpkg-query") and entries:
-        try:
-            output = command(["dpkg-query", "-S"] + [item[0] for item in entries.values()], timeout=12, accepted=(0, 1))
-            for line in output.splitlines():
-                package, separator, filename = line.partition(": ")
-                if separator: owners[filename] = package.split(":")[0]
-        except RuntimeError: warnings.append("No se pudo vincular todo el escritorio a sus paquetes")
+    try: owners = package_owners([item[0] for item in entries.values()])
+    except RuntimeError: warnings.append("No se pudo vincular todo el escritorio a sus paquetes")
     bypackage = {(p["manager"], p["packageName"].split(":")[0]): p for p in rows}
     binaries = {name: p for p in rows for name in p["executables"]}
     byappid = {}
@@ -607,7 +644,7 @@ def enrich(rows, ctx, settings, sources):
                         if binary not in row["executables"]: row["executables"].append(binary)
                 except (ValueError, OSError): pass
             row.setdefault("iconName", meta.get("Icon", ""))
-            icon = resolve_icon(meta.get("Icon"), roots, settings.get("iconTheme", "hicolor"))
+            icon = resolve_icon(meta.get("Icon"), roots, settings.get("iconTheme", "hicolor"), listings)
             if icon: row.update(iconFile=icon, iconSource="desktop")
     # AppStream enrichment is bounded and independent of installation detection.
     metadata = []
@@ -631,7 +668,7 @@ def enrich(rows, ctx, settings, sources):
                     for icon in component.findall("icon"):
                         if row.get("iconFile"): break
                         candidate = icon.text or ""
-                        if icon.get("type") == "stock": found = resolve_icon(candidate, roots, settings.get("iconTheme", "hicolor"))
+                        if icon.get("type") == "stock": found = resolve_icon(candidate, roots, settings.get("iconTheme", "hicolor"), listings)
                         elif icon.get("type") == "cached":
                             if "/" in candidate or ".." in candidate: continue
                             origin = tree.get("origin", "")

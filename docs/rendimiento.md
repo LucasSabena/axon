@@ -1,4 +1,4 @@
-# Rendimiento: comandos del host y escaneo de Biblioteca
+# Rendimiento: comandos del host, Biblioteca y Programas
 
 ## Comandos del host
 
@@ -26,3 +26,12 @@ Cada escaneo deja una línea en `docker logs axon`:
 ```
 
 `lectura` es disco, `vigilancia` es el alta de carpetas nuevas y `mayor pausa` es lo máximo que esperó otro pedido durante el escaneo. Si un escaneo tarda, el número alto dice dónde mirar.
+
+## Inventario de Programas
+
+`src/software-host.py` lee los gestores de paquetes y busca el icono de cada aplicación. Los temas de iconos tienen cientos de carpetas, así que preguntar al disco por cada archivo posible sumaba cientos de miles de consultas.
+
+- **Cada carpeta de iconos se lista una sola vez por lectura** (`folder_names`, `theme_folders`) y sólo se abre lo que existe. El orden de búsqueda no cambia. Si una carpeta no se puede listar, se prueba archivo por archivo.
+- **Una sola consulta a `dpkg`** (`package_owners`) para todas las herramientas integradas: cada consulta recorre la base completa, así que cuesta lo mismo por un archivo que por veinte.
+
+Con 2.862 instalaciones, la lectura completa pasó de unos 3,2 s a 0,6 s en el host, con el mismo resultado. La lista de carpetas dura lo que dura la lectura: un icono recién instalado aparece en la siguiente.
