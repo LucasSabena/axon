@@ -129,8 +129,9 @@ export function registerOpenBotAgents(app: Hono) {
 
   app.get('/api/openbot/agents/skill', async (c) => {
     try {
-      const id = await requireAgent(c.req.query('id')); const slug = c.req.query('slug') || '';
+      const slug = c.req.query('slug') || '';
       if (!SLUG.test(slug)) throw new MaintenanceError('Skill no válida', 400);
+      const id = await requireAgent(c.req.query('id'));
       const r = await sh(inBot(`W=${q(wsOf(id))}; S=${q(slug)}; f="$W/.agents/skills/$S/SKILL.md"; [ -f "$f" ] || f="$W/.claude/skills/$S/SKILL.md"; [ -f "$f" ] || exit 4; head -c ${MAX_SKILL} "$f"`), 20_000);
       if (!r.ok) throw new MaintenanceError('Esa skill no existe', 404);
       const managed = (await skillsOf(id)).find((s) => s.slug === slug)?.managed ?? false;
@@ -158,9 +159,10 @@ export function registerOpenBotAgents(app: Hono) {
   app.post('/api/openbot/agents/skill/delete', async (c) => {
     try {
       const b = await body(c); only(b, ['id', 'slug', 'confirm']);
-      const id = await requireAgent(b.id); const slug = typeof b.slug === 'string' ? b.slug : '';
+      const slug = typeof b.slug === 'string' ? b.slug : '';
       if (!SLUG.test(slug)) throw new MaintenanceError('Skill no válida', 400);
       if (b.confirm !== true) throw new MaintenanceError('Falta la confirmación', 400);
+      const id = await requireAgent(b.id);
       const info = (await skillsOf(id)).find((s) => s.slug === slug);
       if (!info) throw new MaintenanceError('Esa skill no existe', 404);
       if (info.managed) throw new MaintenanceError('Esa skill la administra OpenBot: no se puede borrar', 409);
