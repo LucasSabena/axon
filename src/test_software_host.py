@@ -235,7 +235,7 @@ class NativeContract(unittest.TestCase):
 
     def test_light_verification_scan_skips_metadata_and_integrations(self):
         ctx={"uid":42,"user":"any","home":"/srv/home","env":{}}
-        with patch.object(host,"context",return_value=ctx),patch.object(host,"tool",return_value=None),patch.object(host,"enrich") as enrich,patch.object(host,"local_executables") as local:
+        with patch.object(host,"context",return_value=ctx),patch.object(host,"tool",return_value=None),patch.object(host.pathlib.Path,"is_dir",return_value=False),patch.object(host,"enrich") as enrich,patch.object(host,"local_executables") as local:
             result=host.scan({"user":"any","updates":False,"light":True,"integrations":[{"id":"x","binary":"tool","package":"tool"}]})
         enrich.assert_not_called();local.assert_not_called();self.assertEqual(result["installations"],[])
 
