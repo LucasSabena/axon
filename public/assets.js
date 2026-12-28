@@ -25,22 +25,27 @@
       document.head.insertBefore(node, document.querySelector('link[href^="/design-system.css"]'));
     }); flights.set(key,promise);return promise;
   }
-  let featureFlight;
+  let featureFlight, preloads = [];
+  const featureNodes = () => [...document.querySelectorAll('script[type="text/axon-feature"]')];
+  function warm() {
+    if (preloads.length) return;
+    preloads = featureNodes().filter(n => n.dataset.module !== 'true' && !flights.has(n.dataset.src)).map(n => {
+      const link = document.createElement('link'); link.rel = 'preload'; link.as = 'script'; link.href = n.dataset.src; document.head.append(link); return link;
+    });
+  }
   window.AxonAssets = {
-    script,
+    script, warm,
     features() {
       return featureFlight ||= (async () => {
-        const nodes = [...document.querySelectorAll('script[type="text/axon-feature"]')];
+        const nodes = featureNodes();
         // Preload in parallel, then stop execution at the first failed dependency.
         // Otherwise later modules execute with missing globals and cannot recover
         // when only the failed script is retried.
-        const preloads = nodes.filter(n=>n.dataset.module !== 'true' && !flights.has(n.dataset.src)).map(n=>{
-          const link=document.createElement('link');link.rel='preload';link.as='script';link.href=n.dataset.src;document.head.append(link);return link;
-        });
+        warm();
         try {
           await Promise.all([...document.querySelectorAll('[data-axon-style]')].map(n=>stylesheet(n.dataset.axonStyle)).concat([script('/vendor/axon-ui.js?v=48642a34b605', true)]));
           for (const node of nodes) await script(node.dataset.src, node.dataset.module === 'true');
-        } finally { for (const link of preloads) link.remove(); }
+        } finally { for (const link of preloads) link.remove(); preloads = []; }
       })().catch(err => { featureFlight = null; throw err; });
     },
     async terminal() {

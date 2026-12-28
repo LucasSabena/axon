@@ -1382,10 +1382,10 @@
       }
       if (e.type === 'secret') {
         return `<div class="ag-set-row">${keyCell}
-          <span class="ag-set-ctl">
+          <form class="ag-set-ctl">
             <input type="password" class="filter-input ag-set-in" data-key="${esc(e.key)}" data-type="string" placeholder="•••••••• — escribí para reemplazar" autocomplete="new-password">
-            <button class="icon-btn ag-set-save hidden" data-key="${esc(e.key)}" title="Guardar">${icon('check')}</button>
-          </span></div>`;
+            <button type="button" class="icon-btn ag-set-save hidden" data-key="${esc(e.key)}" title="Guardar">${icon('check')}</button>
+          </form></div>`;
       }
       // bool with extra union options (e.g. opencode autoupdate: true|false|'notify')
       // → a select is more expressive than a toggle
@@ -1422,12 +1422,13 @@
         <div class="agd-sec-head ag-cred-head">${icon('key-round')}<h4>Credenciales</h4><span class="agd-count">${secrets.length}</span>
           <span class="listener-note agd-sec-hint">nunca se muestran — escribí para reemplazar</span></div>
         ${secrets.map(rowHtml).join('')}
-        <div class="ag-set-row ag-cred-add">
+        <form class="ag-set-row ag-cred-add">
           <input type="text" class="filter-input" id="ag-cred-key" placeholder="key (ej: provider.x.apiKey)">
           <input type="password" class="filter-input" id="ag-cred-val" placeholder="valor" autocomplete="new-password">
-          <button class="btn-action" id="ag-cred-save">${icon('plus')} Agregar</button>
-        </div>` : ''}`;
+          <button type="submit" class="btn-action" id="ag-cred-save">${icon('plus')} Agregar</button>
+        </form>` : ''}`;
 
+    list.onsubmit = (e) => e.preventDefault();
     const saveKey = async (key, value) => {
       await api(`/api/agents/${selectedId}/settings`, { method: 'POST', body: { key, value } });
       toast(`${key} actualizado`, 'ok');

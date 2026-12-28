@@ -2,11 +2,10 @@
 (() => {
   const nav = document.querySelector('.sidebar-nav');
   const groups = [
-    ['Trabajo', ['projects','files','agents','temp']],
-    ['Servidor', ['docker','ports','compose','domains','storage','backups']],
+    ['Trabajo', ['files','terminal','navegador','agents','projects','desktop','temp']],
+    ['Servidor', ['docker','compose','ports','domains','programs','store','storage','backups']],
     ['Salud', ['ops','metrics','logs','audit']],
-    ['Herramientas', ['terminal','navegador','desktop','scripts','access']],
-    ['Aplicaciones', ['programs','store']],
+    ['Automatización', ['scripts','access']],
   ];
   let collapsed = {};
   try { collapsed = JSON.parse(localStorage.getItem('axon:nav-groups:v1') || '{}'); } catch {}
@@ -34,7 +33,43 @@
   }
   // A fixed configuration entry remains discoverable even in a scrolled sidebar.
   settings.querySelector('.nav-label').textContent='Configuración';
-  document.querySelector('.sidebar-footer').prepend(settings);
+  const footer = document.querySelector('#sidebar-footer');
+  footer.append(settings);
+  // One set of controls: inside the menu on a computer, in the bar on a phone.
+  const phone = matchMedia('(max-width:768px)'), topbar = document.querySelector('.topbar');
+  const search = document.querySelector('#cmdk-open'), actions = document.querySelector('.topbar-actions');
+  function place() {
+    if (phone.matches) { document.querySelector('#mobile-menu-btn').after(search); search.after(actions); }
+    else { document.querySelector('#sidebar-search').append(search); footer.append(actions); }
+    document.querySelector('#account-menu').placement = phone.matches ? 'bottom-end' : 'top-start';
+  }
+  phone.addEventListener('change', place); place();
+  if (/Mac|iPhone|iPad/.test(navigator.platform)) search.querySelector('kbd').textContent = '⌘ K';
+
+  // Work screens (files, terminal, browser, desktop) get the whole width: the menu
+  // shrinks to icons there. Each kind of screen remembers what the user chose.
+  const WORK = new Set(['files','library','terminal','navegador','desktop']);
+  const body = document.body, side = document.querySelector('.sidebar'), collapse = document.querySelector('#sidebar-collapse');
+  // Before the first route exists, the address already tells which screen is coming.
+  const work = () => (window.AxonNavigation?.current ? WORK.has(window.AxonNavigation.current.section) : /^\/(archivos|biblioteca|terminal|navegador|escritorio)/.test(location.pathname));
+  const kind = () => (work() ? 'axon:sidebar-work' : 'pm-sidebar');
+  function rail() {
+    const stored = localStorage.getItem(kind()), small = stored ? stored === '1' : kind() === 'axon:sidebar-work' || innerWidth < 1100;
+    body.classList.toggle('sidebar-collapsed', small);
+    const label = small ? 'Dejar el menú abierto' : 'Achicar el menú';
+    collapse.title = label; collapse.setAttribute('aria-label', label);
+  }
+  collapse.addEventListener('click', () => {
+    localStorage.setItem(kind(), body.classList.contains('sidebar-collapsed') ? '0' : '1');
+    body.classList.remove('sidebar-peek'); rail();
+  });
+  let peek = null;
+  const setPeek = (on, wait) => { clearTimeout(peek); peek = setTimeout(() => body.classList.toggle('sidebar-peek', on), wait); };
+  side.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') setPeek(true, 110); });
+  side.addEventListener('pointerleave', () => { if (!side.contains(document.activeElement) || !document.activeElement.matches(':focus-visible')) setPeek(false, 140); });
+  side.addEventListener('focusin', (e) => { if (e.target.matches(':focus-visible')) setPeek(true, 0); });
+  side.addEventListener('focusout', (e) => { if (!side.contains(e.relatedTarget) && !side.matches(':hover')) setPeek(false, 60); });
+  document.addEventListener('axon:route', rail); addEventListener('resize', rail); rail();
   document.querySelectorAll('.nav-item[data-tab="agents"] .nav-label').forEach(n=>n.textContent='IA');
   const theme = document.querySelector('#theme-toggle');
   function syncTheme() {
@@ -98,6 +133,6 @@
     for(const [el,state] of pending)if(state.path===e.detail.path){if(state.loading.isConnected)el.innerHTML=state.initial;pending.delete(el);}
   });
   // All dynamic feature CSS must precede the shared design system.
-  document.head.append(document.querySelector('link[href^="/design-system.css"]'));
+  for (const sheet of ['design-system','shell']) document.head.append(document.querySelector(`link[href^="/${sheet}.css"]`));
   refreshIcons();
 })();

@@ -87,7 +87,9 @@ espacios de nombres de Linux habilitados. Si falla el aislamiento, el visor
 rechaza la conversión; PDF y CSV/TSV siguen funcionando en el navegador.
 
 Ubuntu 24.04 puede bloquear las capacidades dentro de espacios de nombres
-no perfilados. Para una instalación **nativa**, el administrador puede cargar
+no perfilados (26.04 ya trae su propio perfil para Bubblewrap: ahí **no** hay que
+cargar el de AXON, porque los dos chocan y el aislamiento deja de funcionar).
+Para una instalación **nativa** en 24.04, el administrador puede cargar
 `deployment/document-preview.apparmor` con
 `sudo apparmor_parser -r deployment/document-preview.apparmor`. El permiso
 se aplica exclusivamente a `/usr/bin/bwrap`: no se desactivan las restricciones

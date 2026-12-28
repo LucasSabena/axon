@@ -3,11 +3,15 @@ import { PlatformError, type PlatformStore } from './store';
 import { MaintenanceError } from '../storage/types';
 import path from 'node:path';
 
+/** Reads sent as POST because their input does not fit in a URL. They change nothing, so they leave no receipt. */
+export const isReadOnlyPost = (method: string, pathname: string) => method === 'POST' && pathname === '/api/library/sync';
+
 /** Metadata only: never capture payloads, query strings, credentials or command output. */
 export function auditMutations(store: PlatformStore, projectFor?: (pathname: string, resource: string) => string | undefined): MiddlewareHandler {
   return async (c,next) => {
     if (['GET','HEAD','OPTIONS'].includes(c.req.method)) return next();
     const pathname = c.req.path;
+    if (isReadOnlyPost(c.req.method, pathname)) return next();
     // Upload chunks and polling do not need one receipt per binary block.
     if (/^\/api\/files\/upload\/[^/]+$/.test(pathname)) return next();
     const actor = c.get('user');

@@ -84,10 +84,10 @@
     if (step === 'account') {
       return `<h2 id="onb-title">Creá tu cuenta</h2>
         <p class="onb-lead">La cuenta vive en tu servidor — no hay recuperación por mail. Guardala en un lugar seguro.</p>
-        ${wiz.token ? '' : `<label for="onb-token">Código de configuración<input id="onb-token" data-autofocus autocomplete="off" spellcheck="false" placeholder="Pegá el enlace o el código del instalador"><small class="onb-hint">El instalador imprimió un enlace con <code>?setup=…</code> al terminar — podés pegarlo entero.</small></label>`}
+        <form data-credentials novalidate>${wiz.token ? '' : `<label for="onb-token">Código de configuración<input id="onb-token" data-autofocus autocomplete="off" spellcheck="false" placeholder="Pegá el enlace o el código del instalador"><small class="onb-hint">El instalador imprimió un enlace con <code>?setup=…</code> al terminar — podés pegarlo entero.</small></label>`}
         <label for="onb-user">Usuario<input id="onb-user" value="admin" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
         <label for="onb-pass">Contraseña<div class="password-field"><input type="password" id="onb-pass" ${wiz.token ? 'data-autofocus' : ''} autocomplete="new-password"><button type="button" id="onb-pass-toggle" class="icon-btn" aria-label="Mostrar contraseña"><i data-lucide="eye"></i></button></div><small class="onb-hint" id="onb-strength">Mínimo 8 caracteres.</small></label>
-        <label for="onb-pass2">Confirmar contraseña<input type="password" id="onb-pass2" autocomplete="new-password"></label>
+        <label for="onb-pass2">Confirmar contraseña<input type="password" id="onb-pass2" autocomplete="new-password"></label></form>
         <p class="onb-note">${icon('shield-check')} Después podés activar la verificación en dos pasos desde Configuración.</p>`;
     }
     if (step === 'detect') {
@@ -232,14 +232,14 @@
 
   // ---------- Checklist "Primeros pasos" ----------
 
-  async function refreshChecklist() {
-    const st = await api('/api/onboarding/state').catch(() => null);
+  async function refreshChecklist(known) {
+    const st = known || await api('/api/onboarding/state').catch(() => null);
     if (!st?.ok || !st.items?.length || st.dismissed || st.items.every((i) => i.done)) {
       checklistEl?.remove();
       checklistEl = null;
       return;
     }
-    const anchor = document.querySelector('#tab-dashboard .home-quick');
+    const anchor = document.querySelector('#tab-dashboard .home-heading');
     if (!anchor) return;
     if (!checklistEl) {
       checklistEl = document.createElement('section');
@@ -280,18 +280,21 @@
     return true;
   }
 
+  let booting = false; // la primera vuelta reutiliza la consulta del arranque
   document.addEventListener('axon:authenticated', async () => {
+    booting = true;
     const st = await api('/api/onboarding/state').catch(() => null);
+    booting = false;
     // Pending setup/wizard survives a direct login (e.g. initial password file)
     // — finish the guided part first, without the account step.
     if (st?.ok && !st.dismissed && (st.step === 'setup' || st.step === 'wizard')) {
       openWizard('wizard');
       return;
     }
-    refreshChecklist();
+    if (activeTabName === 'dashboard') refreshChecklist(st);
   });
   document.addEventListener('axon:section', (e) => {
-    if (e.detail === 'dashboard') refreshChecklist();
+    if (e.detail === 'dashboard' && !booting) refreshChecklist();
   });
 
   window.AxonOnboarding = { start, showLogin };

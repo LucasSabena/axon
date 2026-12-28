@@ -2,44 +2,32 @@
    Scoped under #tab-compose and .cp-* classes; reuses app.css tokens. */
 
 /* Fill the viewport like the files tab when active. */
-.content:has(> #tab-compose.active) { padding: 0; overflow: hidden; }
+.content:has(> #tab-compose.active #cp-list.hidden) { padding: 0; overflow: hidden; }
 
-#tab-compose.tab-content.active {
-  display: flex; flex-direction: column;
-  height: calc(100vh - var(--header-h)); height: calc(100dvh - var(--header-h));
-  max-width: none; padding: 0;
-}
-
-/* ---------- Top / list ---------- */
-#tab-compose .cp-top { padding: 12px 18px 0; flex-shrink: 0; }
-#tab-compose .cp-note { margin: 6px 0 10px; }
-
-#tab-compose .cp-list {
-  flex: 1; min-height: 0;
-  display: flex; flex-direction: column;
-  padding: 0 18px 14px;
-  overflow: auto;
-}
+/* La lista se desplaza como cualquier página; editor y vista previa ocupan toda la hoja. */
+#tab-compose.tab-content.active:has(#cp-list.hidden) { display:flex; flex-direction:column; height:100%; max-width:none; padding:0; }
+#tab-compose:has(#cp-list.hidden) > .host-disks-panel { display:none; }
+#tab-compose:has(#cp-list.hidden) > #cp-release-history { flex:none; max-height:34%; overflow:auto; margin:0; padding:12px 18px; border-top:1px solid var(--border); }
+#tab-compose .cp-note { margin:-6px 0 16px; }
+#tab-compose .cp-list { margin-bottom:28px; }
 
 #tab-compose .cp-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
   gap: 12px;
+  align-items: start;
 }
 #tab-compose .cp-list .empty-state { margin-bottom: 12px; }
 
 #tab-compose .cp-card {
-  background: var(--bg-panel);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  padding: 14px;
+  background: var(--fill);
+  border-radius: 14px;
+  padding: 16px;
   display: flex;
   flex-direction: column;
   gap: 10px;
   min-width: 0; /* grid item must shrink below its max-content on mobile */
-  transition: border-color 0.15s ease;
 }
-#tab-compose .cp-card:hover { border-color: var(--border-strong); }
 
 #tab-compose .cp-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -55,13 +43,8 @@
 }
 
 #tab-compose .cp-file {
-  font-family: var(--font-mono);
-  font-size: 0.74rem;
+  font-size: 12.5px;
   color: var(--text-dim);
-  background: var(--bg-canvas);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  padding: 6px 9px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -74,25 +57,20 @@
 
 #tab-compose .cp-chip {
   display: inline-flex; align-items: center; gap: 6px;
-  padding: 2px 9px; border-radius: 999px;
-  font-size: 0.72rem; font-weight: 500;
-  background: var(--bg-overlay); color: var(--text-dim);
-  border: 1px solid var(--border);
+  padding: 3px 9px; border-radius: 8px;
+  font-size: 12px; font-weight: 480;
+  background: var(--fill); color: var(--text-dim);
 }
 #tab-compose .cp-chip .cp-dot {
   width: 7px; height: 7px; border-radius: 50%;
   background: var(--text-faint); flex-shrink: 0;
 }
-#tab-compose .cp-chip.cp-on { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
+#tab-compose .cp-chip.cp-on { color: var(--text); }
 #tab-compose .cp-chip.cp-on .cp-dot { background: var(--ok); }
 #tab-compose .cp-chip.cp-off .cp-dot { background: var(--text-faint); }
 
 #tab-compose .cp-chip-mem {
-  font-family: var(--font-mono);
-  font-size: 0.68rem;
-  color: var(--text);
-  padding-left: 6px;
-  border-left: 1px solid currentColor;
+  color: var(--text-dim);
 }
 
 #tab-compose .cp-desc {
@@ -107,7 +85,7 @@
 }
 #tab-compose .cp-desc:hover { background: var(--bg-overlay); }
 #tab-compose .cp-desc-note { color: var(--text); }
-#tab-compose .cp-desc-empty { color: var(--text-faint); font-style: italic; }
+#tab-compose .cp-desc-empty { color: var(--text-dim); }
 #tab-compose .cp-desc-input {
   width: 100%;
   font: inherit;
@@ -126,9 +104,10 @@
 #tab-compose .cp-actions .btn-danger,
 #tab-compose .cp-actions .btn-primary {
   padding: 5px 8px;
-  display: inline-flex; align-items: center; gap: 5px;
+  display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
 }
-#tab-compose .cp-actions .lucide-icon { width: 13px; height: 13px; }
+#tab-compose .cp-actions .cp-preview { flex: none; flex-direction: row; } /* .cp-preview también nombra al panel */
+#tab-compose .cp-actions .lucide-icon { width: 14px; height: 14px; }
 
 @media (max-width: 640px) {
   #tab-compose .cp-actions .btn-secondary,

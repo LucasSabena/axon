@@ -5,7 +5,7 @@
   document.head.append(Object.assign(document.createElement('style'),{textContent:'.host-crumbs{display:flex;flex-wrap:wrap;gap:0;align-items:center;font-size:12px;margin:0 0 8px}.host-crumbs button{border:0;background:none;color:var(--text-dim);cursor:pointer;padding:2px 4px;border-radius:4px;font:inherit;font-size:inherit}.host-crumbs button:hover{color:var(--text);background:var(--bg-hover)}.host-crumbs button:last-child{color:var(--text);font-weight:600}.host-crumbs span{color:var(--text-faint)}'}));
   const size=n=>n==null?'No disponible':new Intl.NumberFormat('es-AR',{maximumFractionDigits:1}).format(n/2**30)+' GB';
   let data=null,flight=null,error='',dialog=null,disksDialog=null,request=null,folder='',chosen=null,generation=0,signedIn=false;
-  document.addEventListener('axon:authenticated',()=>{signedIn=true;refresh().catch(()=>{});});
+  document.addEventListener('axon:authenticated',()=>{signedIn=true;keepFresh(0);});
   document.addEventListener('axon:session-expired',()=>{signedIn=false;});
   const uniqueVolumes=volumes=>{
     const seen=new Set();return [...volumes].filter(v=>!v.hidden).sort((a,b)=>Number(b.path==='/')-Number(a.path==='/')||Number(!!b.path)-Number(!!a.path)||Number(!!a.path?.startsWith('/mnt/axon-disks/'))-Number(!!b.path?.startsWith('/mnt/axon-disks/'))).filter(v=>{
@@ -16,19 +16,24 @@
   function cards(){
     if(!data)return '<p>Buscando discos…</p>';
     const disks=uniqueVolumes(data.volumes);
-    return disks.map(v=>`<button type="button" class="host-disk" data-host-volume="${esc(v.id)}" ${v.path&&!v.readable||!v.path&&!v.canMount?'disabled':''} title="${esc(v.path||v.device)}"><strong>${esc(v.name)}</strong><span>${size(v.size)} · ${esc(state(v))}${!v.path&&v.canMount?' · Montar':''}</span><small>${esc(v.path||v.device)}</small>${v.used!=null&&v.size?`<meter min="0" max="${v.size}" value="${v.used}" aria-label="Espacio ocupado"></meter>`:''}</button>`).join('')+data.devices.filter(d=>!d.hidden&&!data.volumes.some(v=>v.diskId===d.id)).map(d=>`<span class="host-disk"><strong>${esc(d.name)}</strong><span>${size(d.size)} · Sin volumen navegable</span></span>`).join('')||'<p>No hay discos disponibles.</p>';
+    return disks.map(v=>`<button type="button" class="host-disk" data-host-volume="${esc(v.id)}" ${v.path&&!v.readable||!v.path&&!v.canMount?'disabled':''} title="${esc(v.path||v.device)}"><strong>${esc(v.name)}</strong><span>${esc(state(v))}<i>${size(v.size)}</i>${!v.path&&v.canMount?' · Montar':''}</span>${v.used!=null&&v.size?`<meter min="0" max="${v.size}" value="${v.used}" ${v.used/v.size>=.9?'data-full':''} aria-label="Espacio ocupado"></meter>`:''}<small>${esc(v.path||v.device)}</small></button>`).join('')+data.devices.filter(d=>!d.hidden&&!data.volumes.some(v=>v.diskId===d.id)).map(d=>`<span class="host-disk"><strong>${esc(d.name)}</strong><span>${size(d.size)} · Sin volumen navegable</span></span>`).join('')||'<p>No hay discos disponibles.</p>';
   }
+  const refreshIcon=typeof icon==='function'?icon('refresh-cw'):'↻';
   function render(){
-    for(const el of document.querySelectorAll('[data-host-disks]')){
-      const markup=`<div class="host-disks-heading"><strong>Discos del servidor</strong><a class="btn-secondary" href="/almacenamiento?view=disks">Administrar discos</a><button type="button" class="btn-secondary" data-host-refresh ${flight?'disabled':''}>Actualizar discos</button></div><div class="host-disks-grid">${cards()}</div><p class="host-disks-error" role="status">${esc(error)}</p>`;
-      if(el.dataset.content!==markup){el.innerHTML=markup;el.dataset.content=markup;}
-    }
+    const panels=document.querySelectorAll('[data-host-disks]');if(!panels.length)return;
+    // Todos muestran lo mismo: se arma una vez y sólo se escribe donde cambió.
+    const markup=`<div class="host-disks-heading"><strong>Discos del servidor</strong><a href="/almacenamiento?view=disks">Administrar discos</a><button type="button" class="icon-btn" data-host-refresh aria-label="Actualizar discos" title="Actualizar discos">${refreshIcon}</button></div><div class="host-disks-grid">${cards()}</div><p class="host-disks-error" role="status">${esc(error)}</p>`;
+    for(const el of panels)if(el.dataset.content!==markup){el.innerHTML=markup;el.dataset.content=markup;}
   }
+  let readAt=0;
   async function refresh(){
     if(flight)return flight;
-    flight=(async()=>{try{data=await api('/api/files/volumes',{fresh:true,signal:AbortSignal.timeout(35_000)});error='';window.dispatchEvent(new CustomEvent('axon:disks',{detail:data}));}catch(e){error='No se pudieron actualizar los discos. La lista puede estar desactualizada. Reintentá con Actualizar discos.';throw e;}finally{flight=null;render();}})();
-    render();return flight;
+    flight=(async()=>{try{data=await api('/api/files/volumes',{fresh:true,signal:AbortSignal.timeout(35_000)});readAt=Date.now();error='';window.dispatchEvent(new CustomEvent('axon:disks',{detail:data}));}catch(e){error='No se pudieron actualizar los discos. La lista puede estar desactualizada. Reintentá con Actualizar discos.';throw e;}finally{flight=null;render();}})();
+    return flight;
   }
+  // Se consulta sólo donde los discos se ven; Terminal o Navegador no lo necesitan.
+  const inUse=()=>!!document.querySelector('#tab-files.active,#tab-library.active')||[...document.querySelectorAll('[data-host-disks]')].some(el=>el.offsetParent);
+  const keepFresh=age=>{if(signedIn&&!document.hidden&&Date.now()-readAt>=age&&inUse())refresh().catch(()=>{});};
   async function openVolume(id){
     let v=data?.volumes.find(v=>v.id===id);if(!v)return;
     if(!v.path){const result=await api('/api/files/volumes/'+encodeURIComponent(id)+'/mount',{method:'POST',body:{}});await refresh();v=data.volumes.find(v=>v.path===result.path)||data.volumes.find(v=>v.id===id);if(!v?.path&&result.path)v={...v,path:result.path};}
@@ -97,11 +102,14 @@
       const button=document.createElement('button');button.type='button';button.className='btn-secondary host-picker-trigger';button.textContent=opts.append?'Agregar carpeta de un disco':'Explorar discos';button.setAttribute('aria-label',opts.title);
       button.onclick=async()=>{const selected=await pick({...opts,start:opts.append?'~':input.value||'~'});if(!selected)return;const value=opts.suffix?selected.replace(/\/$/,'')+opts.suffix:selected;input.value=opts.append?[...new Set([...input.value.split('\n').map(s=>s.trim()).filter(Boolean),selected])].join('\n'):value;input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));};input.insertAdjacentElement('afterend',button);
     }
-    for(const id of ['dashboard','ops','metrics','storage','projects','compose']){
+    for(const id of ['ops','metrics','storage','projects','compose']){
       const sec=document.getElementById('tab-'+id);if(!sec||sec.querySelector('.host-disks-panel'))continue;
-      const panel=document.createElement('section');panel.className='host-disks-panel';panel.dataset.hostDisks='';panel.setAttribute('aria-label','Discos del servidor');const head=sec.querySelector('.section-header');if(head)head.insertAdjacentElement('afterend',panel);else sec.prepend(panel);
+      const panel=document.createElement('section');panel.className='host-disks-panel';panel.dataset.hostDisks='';panel.setAttribute('aria-label','Discos del servidor');
+      const head=sec.querySelector('.section-header');
+      // En Proyectos y Compose acompañan; en las pantallas de salud son parte del tema.
+      if(id==='projects'||id==='compose')sec.append(panel);else if(head)head.insertAdjacentElement('afterend',panel);else sec.prepend(panel);
     }
-    render();
+    if(document.querySelector('[data-host-disks]:not([data-content])'))render();
   }
   document.addEventListener('click',async e=>{
     if(e.target.closest('[data-host-disks-open]')){showDisks();return;}
@@ -113,9 +121,9 @@
   let queued=false;new MutationObserver(()=>{if(queued)return;queued=true;queueMicrotask(()=>{queued=false;bind();});}).observe(document.body,{childList:true,subtree:true});
   window.AxonStorage={pick,refresh,uniqueVolumes,get snapshot(){return data;}};
   document.addEventListener('axon:route',()=>disksDialog?.close());
-  window.addEventListener('axon:navigate',()=>{bind();if(signedIn)refresh().catch(()=>{});});
-  window.addEventListener('focus',()=>{if(signedIn)refresh().catch(()=>{});});
+  window.addEventListener('axon:navigate',()=>{bind();keepFresh(5000);});
+  window.addEventListener('focus',()=>keepFresh(5000));
   window.addEventListener('axon:disk-visibility',()=>refresh().catch(()=>{}));
-  setInterval(()=>{if(signedIn&&!document.hidden)refresh().catch(()=>{});},12_000);
+  setInterval(()=>keepFresh(11_000),12_000);
   bind();if(signedIn)refresh().catch(()=>{});
 })();

@@ -28,9 +28,13 @@ const path = require('node:path');
     const index = { ok: true, items, home: dir, roots: [dir], uploadRoot: dir, favorites: [], collections: [], directories: [dir], shares: 0, revision: 1, scannedAt: Date.now() };
     let delayedIndex = false, indexStarted = false, releaseIndex;
     let delayedPost = false, postStarted = false, releasePost, webPosts = 0, webPolls = 0;
-    await page.route('**/api/library', async r => {
+    // The page reads the index through /api/library/sync: a header line plus one line per part.
+    const { items: indexed, directories, ...info } = index; let indexVersion = 0;
+    await page.route('**/api/library/sync', async r => {
       if (delayedIndex) { indexStarted = true; await new Promise(resolve => { releaseIndex = resolve; }); delayedIndex = false; }
-      await r.fulfill({ json: index });
+      // A new version every time: each refresh hands the page fresh items.
+      const lines = [{ ...info, changed: 1, directories, foldersVersion: 'qa' }, { b: 0, v: 'qa' + ++indexVersion, i: indexed }];
+      await r.fulfill({ contentType: 'application/x-ndjson', body: lines.map(line => JSON.stringify(line) + '\n').join('') });
     });
     await page.route('**/api/library/status*', r => r.fulfill({ json: { ok: true, count: items.length, revision: 1, scanning: false } }));
     await page.route('**/api/library/rescan*', r => r.fulfill({ json: { ok: true } }));
@@ -69,7 +73,7 @@ const path = require('node:path');
     results.push('Audio-only queue, bounds, stopped previous audio, stale ended event and native keyboard controls');
 
     delayedIndex = true;
-    await page.locator('#lib-refresh').click();
+    await page.locator('#lib-more').click(); await page.locator('#lib-refresh').click();
     for (let i = 0; i < 100 && !indexStarted; i++) await page.waitForTimeout(10);
     assert(indexStarted, 'Refresh did not begin');
     await page.locator('#lv-next').click(); releaseIndex();
@@ -110,7 +114,7 @@ const path = require('node:path');
     await page.waitForFunction(() => document.querySelector('#lv-stage video')?.src.includes('/web/'));
     // Reload index to clear the browser's cached wv flag for a late preparation response.
     await page.keyboard.press('Escape'); await page.locator('#lib-viewer').waitFor({ state: 'hidden' });
-    await page.locator('#lib-refresh').click(); await page.waitForTimeout(250);
+    await page.locator('#lib-more').click(); await page.locator('#lib-refresh').click(); await page.waitForTimeout(250);
     delayedPost = true; postStarted = false;
     await page.locator('[data-id="fallback"]').first().click();
     for (let i = 0; i < 100 && !postStarted; i++) await page.waitForTimeout(10);

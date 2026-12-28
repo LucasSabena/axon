@@ -9,6 +9,10 @@ import { SECTIONS } from '../public/navigation-model.js';
 const origin = process.env.AXON_QA_ORIGIN || 'http://127.0.0.1:3459';
 if (new URL(origin).hostname !== '127.0.0.1') throw new Error('Use the isolated QA server');
 const output = process.env.AXON_QA_OUTPUT || '/tmp/axon-browser-audit';
+// Everything by default. AXON_QA_ONLY=dark|light|widths runs one independent third,
+// so the three can go at the same time against their own servers.
+const only = process.env.AXON_QA_ONLY;
+if (only && !['dark', 'light', 'widths'].includes(only)) throw new Error('AXON_QA_ONLY must be dark, light or widths');
 await mkdir(path.join(output, 'screens'), { recursive: true });
 const browser = await chromium.launch({ headless: true, ...(process.env.AXON_QA_BROWSER_CHANNEL ? { channel: process.env.AXON_QA_BROWSER_CHANNEL } : {}) });
 const context = await browser.newContext({ viewport: { width: 1440, height: 960 }, serviceWorkers: 'block' });
@@ -38,8 +42,11 @@ try {
   page = await context.newPage();
   page.on('pageerror', error => errors.push(error.stack || error.message));
   page.on('response', response => {
+    const pathname = new URL(response.url()).pathname;
+    // The isolated server never reaches the host browser: that 403 is the fixture working.
+    if (pathname === '/api/browser/info' && response.status() === 403) return;
     if (response.url().startsWith(origin + '/api/') && response.status() >= 400)
-      apiErrors.push({ url: new URL(response.url()).pathname, status: response.status() });
+      apiErrors.push({ url: pathname, status: response.status() });
   });
   await page.goto(origin, { waitUntil: 'domcontentloaded' });
   await page.locator('#username').waitFor();
@@ -49,7 +56,7 @@ try {
   await page.locator('#login-form button[type=submit]').click();
   await page.locator('#main-screen:not(.hidden)').waitFor();
   await page.waitForFunction(() => (window as any).AxonNavigation?.ready);
-  for (const theme of ['axon', 'paper']) {
+  for (const theme of ['axon', 'paper'].filter(t => !only || only === (t === 'axon' ? 'dark' : 'light'))) {
     await page.evaluate(t => { (window as any).AxonThemes.setMode(t === 'axon' ? 'dark' : 'light'); (window as any).setTheme(t); }, theme);
     for (const [section, [url]] of Object.entries(SECTIONS)) {
       await check(theme + '/' + section, async () => {
@@ -66,7 +73,7 @@ try {
       });
     }
   }
-  for (const width of [320, 390, 768, 1024]) {
+  for (const width of !only || only === 'widths' ? [320, 390, 768, 1024] : []) {
     await page.setViewportSize({ width, height: 960 });
     for (const [section, [url]] of Object.entries(SECTIONS)) await check(width + '/' + section, async () => {
       await page.evaluate(u => (window as any).AxonNavigation.go(u), url);

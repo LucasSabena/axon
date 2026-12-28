@@ -10,6 +10,7 @@ const errors:string[]=[],measurements:any[]=[];
 page.on('pageerror',e=>errors.push(e.message));
 const assert=(v:unknown,m:string)=>{if(!v)throw new Error(m);};
 // The disks button lives in the expandable "Filtros y más" drawer of the new file header.
+const openLibraryDisks=async()=>{await page.locator('#lib-more').click();await page.locator('[data-host-disks-open]').click();await page.locator('.host-disks-dialog[open]').waitFor();};
 const openDisks=async()=>{if(await page.locator('#fm-drawer').isHidden())await page.locator('#fm-more-btn').click();await page.locator('#fm-disks-open').click();};
 const provider={id:'dropbox',name:'Dropbox',configured:true,connected:true,visible:true,account:{name:'Cuenta de prueba',email:'qa@example.test'},sources:[{id:'account',name:'Mi Dropbox',type:'account'}]};
 await page.route('**/api/connections',r=>r.fulfill({json:{ok:true,providers:[provider]}}));
@@ -67,11 +68,11 @@ try{
   await go('/archivos?source=dropbox');await page.locator('.cloud-panel:not([hidden])').waitFor();assert(await page.locator('#fm-nav').isVisible(),'Navigation pane hidden in cloud mode');
   await go('/archivos');await page.locator('#fm-breadcrumb').waitFor();assert(await page.locator('.fm-cmdbar').isVisible(),'Command bar not restored');
   await go('/biblioteca');assert(await page.locator('#tab-library>.host-disks-panel').count()===0,'Library still has permanent disks');
-  await page.locator('[data-host-disks-open]').click();await page.locator('.host-disks-dialog[open]').waitFor();await axe('.host-disks-dialog');
+  await openLibraryDisks();await axe('.host-disks-dialog');
   const selection=await page.locator('#lib-body .sel').count();await page.keyboard.press('Control+a');assert(await page.locator('#lib-body .sel').count()===selection,'Modal shortcut changed library selection');
-  await page.keyboard.press('Escape');assert(await page.locator('[data-host-disks-open]').evaluate(el=>el===document.activeElement),'Library modal lost focus');
-  await page.locator('[data-host-disks-open]').click();await go('/archivos');await page.locator('.host-disks-dialog').waitFor({state:'hidden'});await go('/biblioteca');
-  await page.locator('[data-host-disks-open]').click();await page.locator('.host-disks-dialog [data-host-volume]').first().click();await page.locator('#tab-files.active').waitFor();assert(!await page.locator('.host-disks-dialog').isVisible(),'Library disk dialog stayed open');
+  await page.keyboard.press('Escape');assert(await page.locator('#lib-more').evaluate(el=>el===document.activeElement),'Library modal lost focus');
+  await openLibraryDisks();await go('/archivos');await page.locator('.host-disks-dialog').waitFor({state:'hidden'});await go('/biblioteca');
+  await openLibraryDisks();await page.locator('.host-disks-dialog [data-host-volume]').first().click();await page.locator('#tab-files.active').waitFor();assert(!await page.locator('.host-disks-dialog').isVisible(),'Library disk dialog stayed open');
   await page.reload();await page.locator('#fm-breadcrumb').waitFor();assert(!await page.locator('#fm-disks-dialog').isVisible(),'Disk dialog opens on reload');
   const inventory=await page.evaluate(async()=>await (await fetch('/api/files/volumes')).json());
   const unmounted={...inventory.volumes[0],id:'qa-unmounted',uuid:'qa-unmounted-uuid',name:'Disco sin montar (QA)',hidden:false,technical:false,device:'/dev/qa-unmounted',diskId:'qa-unmounted',path:null,mountId:null,canMount:true};
@@ -79,13 +80,13 @@ try{
   await page.route('**/api/files/volumes/qa-unmounted/mount',r=>r.fulfill({status:503,json:{ok:false,error:'No se pudo montar (QA)'}}));
   await openDisks();await page.locator('[data-volume=qa-unmounted]').click();await page.getByText('No se pudo montar (QA)',{exact:true}).waitFor();
   assert(await page.locator('[data-volume=qa-unmounted]').isEnabled(),'Failed mount blocks retry');await page.keyboard.press('Escape');
-  await go('/biblioteca');await page.locator('[data-host-disks-open]').click();await page.locator('.host-disks-dialog [data-host-volume=qa-unmounted]').click();await page.locator('.host-disks-dialog').getByText('No se pudo montar (QA)',{exact:true}).waitFor();await page.keyboard.press('Escape');
+  await go('/biblioteca');await openLibraryDisks();await page.locator('.host-disks-dialog [data-host-volume=qa-unmounted]').click();await page.locator('.host-disks-dialog').getByText('No se pudo montar (QA)',{exact:true}).waitFor();await page.keyboard.press('Escape');
   await page.unroute('**/api/files/volumes');await page.unroute('**/api/files/volumes/qa-unmounted/mount');await go('/archivos');
   for(const width of [390,320]){
     await page.setViewportSize({width,height:844});await openDisks();await page.locator('#fm-disks-dialog[open]').waitFor();await axe('#fm-disks-dialog');
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Mobile disk modal overflow');
     await page.screenshot({path:output+'/files-disks-'+width+'.png'});await page.keyboard.press('Escape');
-    await go('/biblioteca');await page.locator('[data-host-disks-open]').click();await page.locator('.host-disks-dialog[open]').waitFor();await axe('.host-disks-dialog');
+    await go('/biblioteca');await openLibraryDisks();await axe('.host-disks-dialog');
     assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Mobile library disk modal overflow');
     await page.screenshot({path:output+'/library-disks-'+width+'.png'});await page.keyboard.press('Escape');await go('/archivos');
   }

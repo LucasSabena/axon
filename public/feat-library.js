@@ -29,7 +29,6 @@
     { s: 30 * 86400, label: '30 días' },
     { s: 0, label: 'Sin vencimiento' },
   ];
-  const PAGE = 240;
 
   const L = {
     loaded: false,
@@ -54,7 +53,7 @@
     selMode: false,
     lastIdx: -1,
     list: [],
-    shown: 0,
+    at: new Map(), // id → position in list
     sharesCount: 0,
   };
 
@@ -80,7 +79,11 @@
   const prettyPath = (p) => (L.home && p.startsWith(L.home) ? '~' + p.slice(L.home.length) : p);
   const mediaUrl = (it, kind = 'file') => `/api/library/${kind}/${it.id}?k=${encodeURIComponent(it.tk)}`;
   const thumbUrl = (it) => mediaUrl(it, 'thumb');
-  const rootOf = (p) => [L.uploadRoot, ...L.roots].filter(Boolean).sort((a, b) => b.length - a.length).find((r) => p === r || p.startsWith(r + '/'));
+  let rootList = { of: null, list: [] };
+  const rootOf = (p) => {
+    if (rootList.of !== L.roots) rootList = { of: L.roots, list: [L.uploadRoot, ...L.roots].filter(Boolean).sort((a, b) => b.length - a.length) };
+    return rootList.list.find((r) => p.startsWith(r) && (p.length === r.length || p[r.length] === '/'));
+  };
   const expiresIn = (ms) => {
     if (!ms) return 'Sin vencimiento';
     const d = ms - Date.now();
@@ -180,14 +183,28 @@
     sec.className = 'tab-content';
     sec.innerHTML = `
       <div class="lib-top">
-        <div class="page-history"><button class="icon-btn" data-axon-back title="Atrás" aria-label="Atrás">${icon('arrow-left')}</button><button class="icon-btn" data-axon-forward title="Adelante" aria-label="Adelante">${icon('arrow-right')}</button><button class="icon-btn" id="lib-keys" title="Atajos de teclado" aria-label="Atajos de teclado">${icon('keyboard')}</button></div>
-        <button class="icon-btn lib-side-toggle" id="lib-side-toggle" title="Secciones" aria-label="Secciones de Biblioteca" aria-controls="lib-side" aria-expanded="false">${icon('panel-left')}</button>
-        <div class="lib-title"><h2 id="lib-h">Biblioteca</h2><span class="lib-sub" id="lib-sub"></span></div>
-        <div class="lib-search">${icon('search')}<input id="lib-q" placeholder="Buscar… ej: tipo:video >100mb vacaciones" autocomplete="off"><kbd>/</kbd></div>
-        <div class="lib-tools">
-          <button type="button" class="btn-secondary" id="lib-add-folder">${icon('folder-plus')}<span>Agregar carpeta</span></button>
-          <button type="button" class="btn-secondary" data-host-disks-open aria-haspopup="dialog">${icon('hard-drive')}<span>Discos</span></button>
-          <select id="lib-sort" class="lib-select" title="Ordenar">
+        <div class="lib-bar">
+          <button class="icon-btn lib-side-toggle" id="lib-side-toggle" title="Secciones" aria-label="Secciones de Biblioteca" aria-controls="lib-side" aria-expanded="false">${icon('panel-left')}</button>
+          <div class="page-history"><button class="icon-btn" data-axon-back title="Atrás" aria-label="Atrás">${icon('chevron-left')}</button><button class="icon-btn" data-axon-forward title="Adelante" aria-label="Adelante">${icon('chevron-right')}</button></div>
+          <div class="lib-title"><h2 id="lib-h" class="sr-only">Biblioteca</h2><div class="lib-crumbs" id="lib-crumbs"></div><span class="lib-sub" id="lib-sub"></span></div>
+          <div class="lib-search">${icon('search')}<input id="lib-q" type="search" placeholder="Buscar por nombre, tipo:video, >100mb…" aria-label="Buscar en Biblioteca" autocomplete="off"><kbd>/</kbd></div>
+          <button class="icon-btn lib-selmode" id="lib-selmode" title="Seleccionar" aria-label="Seleccionar archivos">${icon('check-square')}</button>
+          <button class="btn-primary" id="lib-upload" aria-label="Subir">${icon('upload')}<span>Subir</span></button>
+          <button class="icon-btn" id="lib-more" title="Más opciones" aria-label="Más opciones" popovertarget="lib-more-menu">${icon('ellipsis')}</button>
+          <div class="ctx-menu lib-more-menu" id="lib-more-menu" popover>
+            <button class="ctx-item" id="lib-share-manager">${icon('link')}<span>Links compartidos y actividad</span></button>
+            <button class="ctx-item" id="lib-add-folder">${icon('folder-plus')}<span>Agregar una carpeta…</span></button>
+            <button class="ctx-item" data-host-disks-open aria-haspopup="dialog">${icon('hard-drive')}<span>Discos del servidor</span></button>
+            <div class="ctx-sep"></div>
+            <button class="ctx-item" id="lib-refresh">${icon('refresh-cw')}<span>Volver a escanear</span></button>
+            <button class="ctx-item" id="lib-settings">${icon('settings-2')}<span>Carpetas y ajustes</span></button>
+            <button class="ctx-item" id="lib-keys">${icon('keyboard')}<span>Atajos de teclado</span></button>
+          </div>
+        </div>
+        <div class="lib-bar lib-bar-view">
+          <div class="lib-kinds" id="lib-kinds" role="group" aria-label="Tipo de archivo"></div>
+          <div class="lib-tools">
+          <select id="lib-sort" class="lib-select" title="Ordenar" aria-label="Ordenar">
             <option value="date-desc">Más recientes</option>
             <option value="date-asc">Más antiguos</option>
             <option value="name-asc">Nombre A→Z</option>
@@ -196,7 +213,7 @@
             <option value="size-asc">Más livianos</option>
             <option value="kind">Tipo</option>
           </select>
-          <select id="lib-group" class="lib-select" title="Agrupar">
+          <select id="lib-group" class="lib-select" title="Agrupar" aria-label="Agrupar">
             <option value="month">Por mes</option>
             <option value="day">Por día</option>
             <option value="year">Por año</option>
@@ -204,16 +221,12 @@
             <option value="kind">Por tipo</option>
             <option value="none">Sin agrupar</option>
           </select>
-          <input type="range" id="lib-size" min="96" max="320" step="8" title="Tamaño de miniaturas">
-          <div class="lib-seg">
-            <button data-layout="grid" title="Cuadrícula">${icon('layout-grid')}</button>
-            <button data-layout="list" title="Lista">${icon('list')}</button>
+          <input type="range" id="lib-size" min="96" max="320" step="8" title="Tamaño de miniaturas" aria-label="Tamaño de miniaturas">
+          <div class="lib-seg" role="group" aria-label="Vista">
+            <button data-layout="grid" title="Cuadrícula" aria-label="Cuadrícula">${icon('layout-grid')}</button>
+            <button data-layout="list" title="Lista" aria-label="Lista">${icon('list')}</button>
           </div>
-          <button class="icon-btn lib-selmode" id="lib-selmode" title="Seleccionar">${icon('check-square')}</button>
-          <button class="btn-secondary" id="lib-share-manager" title="Links compartidos y actividad">${icon('link')}<span>Links</span></button>
-          <button class="btn-primary" id="lib-upload">${icon('upload')}<span>Subir</span></button>
-          <button class="icon-btn" id="lib-refresh" title="Volver a escanear">${icon('refresh-cw')}</button>
-          <button class="icon-btn" id="lib-settings" title="Carpetas y ajustes">${icon('settings-2')}</button>
+          </div>
         </div>
       </div>
       <div class="catalog-bar" id="lib-catalog-bar">
@@ -225,9 +238,9 @@
       <div class="lib-layout">
         <button type="button" class="lib-side-backdrop" id="lib-side-dismiss" aria-label="Cerrar secciones" hidden></button><aside class="lib-side" id="lib-side"></aside>
         <div class="lib-main" id="lib-main">
-          <div class="lib-crumbs" id="lib-crumbs"></div>
           <div class="lib-body" id="lib-body">${AxonUI.skeleton('Cargando biblioteca',6)}</div>
         </div>
+        <div class="lib-scrub" id="lib-scrub" aria-hidden="true" hidden></div>
       </div>
       <div class="lib-bulk hidden" id="lib-bulk"></div>
       <div class="lib-dock"><div class="lib-uploads lib-jobs hidden" id="lib-jobs"></div><div class="lib-uploads hidden" id="lib-uploads"></div></div>
@@ -250,7 +263,7 @@
     $('#lib-size').addEventListener('input', (e) => {
       L.size = Number(e.target.value);
       localStorage.setItem('lib-size', L.size);
-      $('#lib-body').style.setProperty('--tile', L.size + 'px');
+      if ($('#lib-groups')) grid.show($('#lib-groups'), grid.groups, L.list.length);
     });
     sec.querySelectorAll('.lib-seg button').forEach((b) => b.addEventListener('click', () => {
       L.layout = b.dataset.layout;
@@ -274,6 +287,17 @@
       syncSelClasses();
     });
     setupLongPress(sec);
+    const more = $('#lib-more-menu');
+    more.addEventListener('toggle', (e) => {
+      if (e.newState !== 'open') return;
+      const r = $('#lib-more').getBoundingClientRect();
+      Object.assign(more.style, { left: `${Math.max(8, r.right - more.offsetWidth)}px`, top: `${r.bottom + 6}px` });
+    });
+    more.addEventListener('click', (e) => { if (e.target.closest('button')) more.hidePopover(); });
+    $('#lib-kinds').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-kind]');
+      if (b) setView(b.dataset.kind ? { type: 'kind', value: b.dataset.kind } : { type: 'all' });
+    });
     $('#lib-settings').addEventListener('click', openSettings);
     $('#lib-side-toggle').addEventListener('click', () => toggleSide(!sec.classList.contains('side-open')));
     $('#lib-side-dismiss').addEventListener('click', () => { toggleSide(false); $('#lib-side-toggle').focus(); });
@@ -328,7 +352,7 @@
 
   // ---------- Data ----------
 
-  document.addEventListener('axon:catalog',()=>{if(!L.loaded)return;L.favs=new Set(L.items.filter(it=>AxonFileCatalog.get(it.p).favorite).map(it=>it.id));render({keep:true});if(!$('#lib-viewer')?.classList.contains('hidden'))viewerBar();});
+  document.addEventListener('axon:catalog',()=>{if(!L.loaded)return;L.favs=favorites();summaryCache=null;render({keep:true});if(!$('#lib-viewer')?.classList.contains('hidden'))viewerBar();});
   document.addEventListener('contextmenu',e=>{const folder=e.target.closest('#tab-library .lib-folder');if(!folder)return;e.preventDefault();showCtxMenu([{icon:'folder-open',label:'Abrir carpeta',run:()=>setView({type:'folder',value:folder.dataset.path})},{icon:'tags',label:'Colores, etiquetas y marcas…',run:()=>AxonFileCatalog.edit([folder.dataset.path])}],e.clientX,e.clientY);});
   let loadFlight = null;
   function load() {
@@ -337,52 +361,75 @@
   }
   async function fetchLibrary() {
     try {
-      const d = await api('/api/library');
-      // Read the current item AFTER the request: the user may have stepped meanwhile.
-      const viewerId = !$('#lib-viewer')?.classList.contains('hidden') ? vItemId : null;
-      const viewerVersion = viewerId ? vItemVersion : null;
-      await AxonFileCatalog.load(true).catch(()=>toast('No se pudo cargar la organización. Usá Actualizar para reintentar.','warn'));
-      L.loaded = true;
-      L.items = d.items;
-      L.byId = new Map(d.items.map((it) => [it.id, it]));
-      L.favs = new Set(d.items.filter(it=>AxonFileCatalog.get(it.p).favorite).map(it=>it.id));
-      L.cols = d.collections;
-      L.roots = d.roots;
-      L.directories = d.directories || [];
-      L.home = d.home;
-      L.uploadRoot = d.uploadRoot;
-      L.shareBase = d.shareBase;
-      L.scannedAt = d.scannedAt;
-      L.revision = d.revision;L.metadataRevision=d.metadataRevision;
-      L.sharesCount = (d.shares || 0) + (d.uploadLinks || 0);
-      for (const id of [...L.sel]) if (!L.byId.has(id)) L.sel.delete(id);
-      const nc = $('#nav-count-library');
-      if (nc) nc.textContent = d.items.length ? d.items.length.toLocaleString('es-AR') : '';
-      pathMap = null;
-      const first = !L.rendered;
-      L.rendered = true;
-      render({ keep: !first });
-      document.dispatchEvent(new CustomEvent('axon:library'));
-      if (viewerId) {
-        const i = L.list.findIndex((x) => x.id === viewerId);
-        if (i >= 0) {
-          vIdx = i;
-          if (viewerVersion !== L.list[i].tk && documentViewer?.keepOnChange?.()) { vItemVersion = L.list[i].tk; viewerBar(); syncViewerNavigation(); }
-          else if (viewerVersion !== L.list[i].tk) {
-            const media = $('#lv-stage audio, #lv-stage video');
-            showItem(media ? { time: media.currentTime, paused: media.paused } : null);
-          }
-          else { viewerBar(); syncViewerNavigation(); }
-        }
-        else { closeViewer(false); window.AxonNavigation?.update('library', libraryParams()); }
+      // The copy from the last visit is on screen while the changes travel.
+      if (!L.loaded) {
+        const saved = await window.AxonLibraryStore.open();
+        if (saved) { await AxonFileCatalog.load().catch(() => {}); adopt(saved, await prepare(saved)); }
       }
+      const [d] = await Promise.all([
+        window.AxonLibraryStore.sync(),
+        AxonFileCatalog.load(true).catch(() => toast('No se pudo cargar la organización. Usá Actualizar para reintentar.', 'warn')),
+      ]);
+      adopt(d, d.changed || !L.loaded ? await prepare(d) : null);
       statusLine(d);
       pollStatus();
     } catch (err) {
+      if (err.cancelled) return;
       errToast(err);
       if (!L.loaded) $('#lib-body').innerHTML = `<div class="lib-empty">${icon('alert-triangle')} No se pudo cargar la biblioteca. Usá Actualizar para reintentar.</div>`;
       refreshIcons();
     }
+  }
+  // The heavy lists are built in separate turns, so clicks and scroll never wait for them.
+  async function prepare(d) {
+    const turn = () => new Promise((resolve) => setTimeout(resolve));
+    const items = d.items; await turn();
+    const byId = new Map(items.map((it) => [it.id, it])); await turn();
+    sortedItems(items); await turn();
+    return { items, byId };
+  }
+  function adopt(d, ready) {
+    // Read the current item AFTER the request: the user may have stepped meanwhile.
+    const viewerId = !$('#lib-viewer')?.classList.contains('hidden') ? vItemId : null;
+    const viewerVersion = viewerId ? vItemVersion : null;
+    const first = !L.loaded, collections = JSON.stringify(d.collections);
+    const same = !first && !d.changed && L.stamp === collections && L.roots.join('\n') === d.roots.join('\n');
+    L.cols = d.collections; L.stamp = collections;
+    L.roots = d.roots;
+    L.home = d.home;
+    L.uploadRoot = d.uploadRoot;
+    L.shareBase = d.shareBase;
+    L.scannedAt = d.scannedAt;
+    L.revision = d.revision; L.metadataRevision = d.metadataRevision;
+    L.sharesCount = (d.shares || 0) + (d.uploadLinks || 0);
+    L.loaded = true;
+    if (same) return;
+    ready ||= { items: d.items }; L.items = ready.items;
+    L.byId = ready.byId || new Map(L.items.map((it) => [it.id, it]));
+    L.favs = favorites();
+    L.directories = d.directories || [];
+    for (const id of [...L.sel]) if (!L.byId.has(id)) L.sel.delete(id);
+    pathMap = null; summaryCache = null;
+    render({ keep: !first });
+    document.dispatchEvent(new CustomEvent('axon:library'));
+    if (viewerId) {
+      const i = indexOf(viewerId);
+      if (i >= 0) {
+        vIdx = i;
+        if (viewerVersion !== L.list[i].tk && documentViewer?.keepOnChange?.()) { vItemVersion = L.list[i].tk; viewerBar(); syncViewerNavigation(); }
+        else if (viewerVersion !== L.list[i].tk) {
+          const media = $('#lv-stage audio, #lv-stage video');
+          showItem(media ? { time: media.currentTime, paused: media.paused } : null);
+        }
+        else { viewerBar(); syncViewerNavigation(); }
+      }
+      else { closeViewer(false); window.AxonNavigation?.update('library', libraryParams()); }
+    }
+  }
+  // Marks live in the catalog by path; it holds far fewer entries than the library has files.
+  function favorites() {
+    const marked = new Set(AxonFileCatalog.entries().filter((r) => r.available && r.metadata.favorite).map((r) => r.path));
+    return new Set(marked.size ? L.items.filter((it) => marked.has(it.p)).map((it) => it.id) : []);
   }
 
   let pollTimer = null;
@@ -462,7 +509,7 @@
 
   function baseList() {
     const v = L.view;
-    let list = L.items;
+    let list = sortedItems();
     if (v.type === 'fav') list = list.filter((it) => L.favs.has(it.id));
     else if (v.type === 'recent') {
       const cut = Date.now() - 30 * 86400e3;
@@ -477,7 +524,7 @@
     } else if (v.type === 'tr') list = list.filter((it) => it.tr);
     if(['liked','saved','pinned'].includes(v.type))list=list.filter(it=>AxonFileCatalog.get(it.p)[v.type]);
     if(v.type==='tag')list=list.filter(it=>AxonFileCatalog.get(it.p).tags.includes(v.value));
-    list=list.filter(it=>AxonFileCatalog.matches(it.p,{color:L.catalogColor,tag:L.catalogTag,kind:L.catalogKind},'file'));
+    if(L.catalogColor||L.catalogTag||L.catalogKind)list=list.filter(it=>AxonFileCatalog.matches(it.p,{color:L.catalogColor,tag:L.catalogTag,kind:L.catalogKind},'file'));
     if (L.q) {
       const terms = L.q.toLowerCase().split(/\s+/).filter(Boolean);
       if(terms.includes('tipo:carpeta'))return [];
@@ -507,31 +554,86 @@
     return list;
   }
 
-  function sortList(list) {
-    const s = L.sort;
-    const cmpName = (a, b) => a.n.localeCompare(b.n, 'es', { numeric: true, sensitivity: 'base' });
-    const arr = list.slice();
-    if (s === 'date-desc') arr.sort((a, b) => when(b) - when(a));
-    else if (s === 'date-asc') arr.sort((a, b) => when(a) - when(b));
-    else if (s === 'name-asc') arr.sort(cmpName);
-    else if (s === 'name-desc') arr.sort((a, b) => cmpName(b, a));
-    else if (s === 'size-desc') arr.sort((a, b) => b.s - a.s);
-    else if (s === 'size-asc') arr.sort((a, b) => a.s - b.s);
-    else if (s === 'kind') arr.sort((a, b) => a.k.localeCompare(b.k) || when(b) - when(a));
-    return arr;
+  // The whole library is sorted once per order; views only filter it, which keeps the order.
+  const names = new Intl.Collator('es', { numeric: true, sensitivity: 'base' });
+  let sorted = { items: null, by: '', list: [] };
+  function sortedItems(items = L.items) {
+    if (sorted.items === items && sorted.by === L.sort && sorted.list.length === items.length) return sorted.list;
+    const s = L.sort, path = (a, b) => (a.p < b.p ? -1 : a.p > b.p ? 1 : 0);
+    if (s.startsWith('date')) { sorted = { items: items, by: s, list: byDate(items, s === 'date-asc', path) }; return sorted.list; }
+    const by = {
+      'name-asc': (a, b) => names.compare(a.n, b.n) || path(a, b),
+      'name-desc': (a, b) => names.compare(b.n, a.n) || path(a, b),
+      'size-desc': (a, b) => b.s - a.s || path(a, b),
+      'size-asc': (a, b) => a.s - b.s || path(a, b),
+      kind: (a, b) => a.k.localeCompare(b.k) || when(b) - when(a) || path(a, b),
+    }[s] || path;
+    sorted = { items: items, by: s, list: items.slice().sort(by) };
+    return sorted.list;
   }
 
+  // Numbers sort natively, about ten times faster than calling a comparator: second
+  // and position travel in one number, and only files of the same second are compared.
+  function byDate(items, ascending, path) {
+    const n = items.length, keys = new Float64Array(n), out = new Array(n);
+    if (n >= 1 << 20) return items.slice().sort((a, b) => (ascending ? when(a) - when(b) : when(b) - when(a)) || path(a, b));
+    for (let i = 0; i < n; i++) keys[i] = Math.floor(when(items[i]) / 1000) * 1048576 + i;
+    keys.sort();
+    const second = (i) => Math.floor(keys[i] / 1048576);
+    for (let i = 0; i < n;) {
+      let end = i + 1; const same = second(i);
+      while (end < n && second(end) === same) end++;
+      const run = []; for (let j = i; j < end; j++) run.push(items[keys[j] - same * 1048576]);
+      if (run.length > 1) run.sort((a, b) => (ascending ? when(a) - when(b) : when(b) - when(a)) || path(a, b));
+      const at = ascending ? i : n - end;
+      for (let j = 0; j < run.length; j++) out[at + j] = run[j];
+      i = end;
+    }
+    return out;
+  }
+
+  const MONTH = new Intl.DateTimeFormat('es-AR', { month: 'long', year: 'numeric' });
+  const DAY = new Intl.DateTimeFormat('es-AR', { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' });
+  let period = { by: '', key: '', from: 0, to: 0 };
   function groupKey(it) {
     const g = L.group;
-    if (g === 'none') return ['', ''];
-    if (g === 'kind') return [it.k, KIND[it.k]?.label || it.k];
-    if (g === 'folder') { const d = dirOf(it.p); return [d, prettyPath(d)]; }
-    const d = new Date(when(it));
-    if (g === 'year') return [String(d.getFullYear()), String(d.getFullYear())];
-    if (g === 'day') return [d.toDateString(), d.toLocaleDateString('es-AR', { weekday: 'short', day: 'numeric', month: 'long', year: 'numeric' })];
-    const label = d.toLocaleDateString('es-AR', { month: 'long', year: 'numeric' });
-    return [`${d.getFullYear()}-${d.getMonth()}`, label.charAt(0).toUpperCase() + label.slice(1)];
+    if (g === 'none') return '';
+    if (g === 'kind') return it.k;
+    if (g === 'folder') return dirOf(it.p);
+    // Neighbours usually share the period: its limits are worked out once.
+    const at = when(it);
+    if (period.by === g && at >= period.from && at < period.to) return period.key;
+    const d = new Date(at), y = d.getFullYear(), m = d.getMonth(), day = d.getDate();
+    const month = `${y}-${String(m + 1).padStart(2, '0')}`;
+    if (g === 'year') period = { by: g, key: String(y), from: +new Date(y, 0, 1), to: +new Date(y + 1, 0, 1) };
+    else if (g === 'day') period = { by: g, key: `${month}-${String(day).padStart(2, '0')}`, from: +new Date(y, m, day), to: +new Date(y, m, day + 1) };
+    else period = { by: g, key: month, from: +new Date(y, m, 1), to: +new Date(y, m + 1, 1) };
+    return period.key;
   }
+  function groupLabel(it) {
+    const g = L.group;
+    if (g === 'none') return '';
+    if (g === 'kind') return KIND[it.k]?.label || it.k;
+    if (g === 'folder') return prettyPath(dirOf(it.p));
+    if (g === 'year') return String(new Date(when(it)).getFullYear());
+    const label = (g === 'day' ? DAY : MONTH).format(when(it));
+    return label.charAt(0).toUpperCase() + label.slice(1);
+  }
+  // Files of a group go together whatever the order: sorting by size inside "por
+  // mes" shows each month once, not a header per file.
+  function grouped(list) {
+    if (L.group === 'none' || !list.length) return { list, groups: [{ key: '', label: '', start: 0, count: list.length }] };
+    const buckets = new Map();
+    for (const it of list) { const k = groupKey(it); const b = buckets.get(k); if (b) b.push(it); else buckets.set(k, [it]); }
+    let entries = [...buckets];
+    if (L.group === 'folder') entries.sort((a, b) => names.compare(a[0], b[0]));
+    else if (L.group === 'kind') entries.sort((a, b) => KINDS.findIndex((k) => k.k === a[0]) - KINDS.findIndex((k) => k.k === b[0]));
+    else if (!L.sort.startsWith('date')) entries.sort((a, b) => (a[0] < b[0] ? 1 : -1));
+    const out = [], groups = [];
+    for (const [key, items] of entries) { groups.push({ key, label: groupLabel(items[0]), start: out.length, count: items.length }); for (const it of items) out.push(it); }
+    return { list: out, groups };
+  }
+  const indexOf = (id) => L.at.get(id) ?? -1;
 
   // Subfolders of a folder view, with counts and a cover image.
   function subfolders(dir) {
@@ -562,19 +664,18 @@
     $('#lib-catalog-tag').innerHTML='<option value="">Todas las etiquetas</option>'+AxonFileCatalog.tags().map(t=>`<option value="${esc(t)}">${esc(t)}</option>`).join('');$('#lib-catalog-tag').value=L.catalogTag;
     $('#lib-catalog-color').value=L.catalogColor;$('#lib-catalog-kind').value=L.catalogKind;
     $('#lib-organize-folder').hidden=L.view.type!=='folder';
+    renderKinds();
     if (L.view.type === 'shares') return renderShares();
     if (L.view.type === 'dupes') return renderDupes();
     renderCrumbs();
     const main = $('#lib-main');
-    const keepShown = opts.keep ? L.shown : 0;
     const keepTop = opts.keep ? main?.scrollTop || 0 : 0;
-    L.list = sortList(baseList());
-    L.shown = 0;
+    const { list: ordered, groups } = grouped(baseList());
+    L.list = ordered; L.at = new Map(ordered.map((it, i) => [it.id, i]));
     const body = $('#lib-body');
-    body.style.setProperty('--tile', L.size + 'px');
     body.className = `lib-body layout-${L.layout}`;
     $$('#tab-library .lib-seg button').forEach((b) => b.classList.toggle('active', b.dataset.layout === L.layout));
-    $('#lib-size').style.display = L.layout === 'grid' ? '' : 'none';
+    $('#lib-size').hidden = L.layout !== 'grid';
     let html = '';
     let folderHits=[];
     if(L.view.type==='folder'&&!L.q&&!L.catalogTag&&!L.catalogColor)folderHits=subfolders(L.view.value);
@@ -601,13 +702,15 @@
     if (L.layout === 'list') {
       html += `<div class="lib-list-head"><span></span><span>Nombre</span><span>Tipo</span><span>Tamaño</span><span>Fecha</span><span>Carpeta</span></div>`;
     }
-    html += '<div class="lib-groups" id="lib-groups"></div><div class="lib-sentinel" id="lib-sentinel"></div>';
-    body.innerHTML = html;
+    // The grid keeps its node between renders: tiles that didn't change stay put.
+    const host = $('#lib-groups') || Object.assign(document.createElement('div'), { id: 'lib-groups', className: 'lib-groups' });
+    host.setAttribute('role', 'group'); host.setAttribute('aria-label', 'Archivos de la biblioteca');
+    const before = document.createElement('template'); before.innerHTML = html;
+    if (host.parentElement === body) { while (body.firstChild !== host) body.firstChild.remove(); while (host.nextSibling) host.nextSibling.remove(); body.prepend(before.content); }
+    else body.replaceChildren(before.content, host);
     body.querySelectorAll('.lib-folder').forEach((b) => b.addEventListener('click', () => setView({ type: 'folder', value: b.dataset.path })));
-    renderMore();
-    while (L.shown < Math.min(keepShown, L.list.length)) renderMore();
-    if (keepTop && main) main.scrollTop = keepTop;
-    setupSentinel();
+    grid.show(host, groups, L.list.length);
+    if (keepTop && main && main.scrollTop !== keepTop) { main.scrollTop = keepTop; grid.paint(); }
     updateBulk();
   }
 
@@ -621,32 +724,17 @@
     return 'No hay archivos. Subí algunos o agregá carpetas en ajustes ⚙';
   }
 
-  let lastGroupKey = null;
-  function renderMore() {
-    const wrap = $('#lib-groups');
-    if (!wrap) return;
-    if (L.shown === 0) lastGroupKey = null;
-    const end = Math.min(L.list.length, L.shown + PAGE);
-    let grid = wrap.lastElementChild?.querySelector('.lib-grid');
-    const frag = document.createDocumentFragment();
-    for (let i = L.shown; i < end; i++) {
-      const it = L.list[i];
-      const [gk, gl] = groupKey(it);
-      if (gk !== lastGroupKey || !grid) {
-        lastGroupKey = gk;
-        const g = document.createElement('div');
-        g.className = 'lib-group';
-        g.innerHTML = gl ? `<div class="lib-group-h"><span>${esc(gl)}</span><button class="lib-group-sel" data-gk="${esc(gk)}" title="Seleccionar grupo">${icon('check-square')}</button></div><div class="lib-grid"></div>` : '<div class="lib-grid"></div>';
-        frag.appendChild(g);
-        wrap.appendChild(frag);
-        grid = g.querySelector('.lib-grid');
-        g.querySelector('.lib-group-sel')?.addEventListener('click', () => selectGroup(gk));
-      }
-      grid.insertAdjacentHTML('beforeend', L.layout === 'list' ? rowHtml(it, i) : tileHtml(it, i));
-    }
-    L.shown = end;
-    refreshIcons();
-  }
+  const grid = new window.AxonLibraryGrid({
+    scroller: () => $('#lib-main'),
+    layout: () => L.layout,
+    size: () => L.size,
+    tile: (i) => (L.layout === 'list' ? rowHtml(L.list[i], i) : tileHtml(L.list[i], i)),
+    head: (g) => `<span>${esc(g.label)}</span><small>${g.count.toLocaleString('es-AR')}</small><button class="lib-group-sel" data-gk="${esc(g.key)}" title="Seleccionar grupo" aria-label="Seleccionar grupo ${esc(g.label)}">${icon('check-square')}</button>`,
+    painted: () => { syncSelClasses(false); markLibraryCursor(); },
+    rail: () => (['month', 'day', 'year'].includes(L.group) && L.sort.startsWith('date') ? $('#lib-scrub') : null),
+  });
+  // What a tile shows. While it stays the same, a refresh doesn't touch the tile.
+  const tileVersion = (it) => `${it.tk}.${it.th}.${it.tr}.${it.d || 0}.${L.favs.has(it.id) ? 1 : 0}.${AxonFileCatalog.get(it.p).revision}`;
 
   function tileHtml(it, i) {
     const sel = L.sel.has(it.id);
@@ -657,7 +745,7 @@
     const badge = it.k === 'video'
       ? `<span class="lib-badge">${icon('play')}${fmtDur(it.d)}</span>`
       : it.k !== 'image' ? `<span class="lib-badge">${esc(it.e.toUpperCase())}</span>` : '';
-    return `<div class="lib-tile${sel ? ' sel' : ''}" data-i="${i}" data-id="${it.id}"${AxonFileCatalog.attr(it.p)} title="${esc(it.n)}">
+    return `<div class="lib-tile${sel ? ' sel' : ''}" role="group" tabindex="-1" aria-label="${esc(it.n)}" data-i="${i}" data-id="${it.id}" data-v="${esc(tileVersion(it))}"${AxonFileCatalog.attr(it.p)} title="${esc(it.n)}">
       ${media}${badge}
       ${it.tr ? `<button class="lib-trb" data-act="tr" title="Ver transcripción">${icon('captions')}</button>` : ''}
       <button class="lib-check" data-act="sel" aria-label="Seleccionar ${esc(it.n)}">${icon('check')}</button>
@@ -669,7 +757,7 @@
   function rowHtml(it, i) {
     const sel = L.sel.has(it.id);
     const media = it.th === -1 ? `<span class="lib-ext k-${it.k}">${icon(KIND[it.k]?.ic || 'file')}</span>` : `<img loading="lazy" src="${thumbUrl(it)}" alt="" data-k="${it.k}" data-e="${esc(it.e)}">`;
-    return `<div class="lib-row${sel ? ' sel' : ''}" data-i="${i}" data-id="${it.id}"${AxonFileCatalog.attr(it.p)}>
+    return `<div class="lib-row${sel ? ' sel' : ''}" role="group" tabindex="-1" aria-label="${esc(it.n)}" data-i="${i}" data-id="${it.id}" data-v="${esc(tileVersion(it))}"${AxonFileCatalog.attr(it.p)}>
       <span class="lib-row-th"><button class="lib-check" data-act="sel" aria-label="Seleccionar ${esc(it.n)}">${icon('check')}</button>${media}</span>
       <span class="lib-row-n">${L.favs.has(it.id) ? `<span class="lib-star">${icon('star')}</span>` : ''}${it.tr ? `<button class="lib-trb lib-trb-row" data-act="tr" title="Ver transcripción">${icon('captions')}</button>` : ''}${esc(it.n)}${AxonFileCatalog.badges(it.p)}</span>
       <span>${esc(KIND_ONE[it.k])}${it.d ? ' · ' + fmtDur(it.d) : ''}</span>
@@ -677,17 +765,6 @@
       <span>${fmtDate(when(it))}</span>
       <span class="lib-row-dir" title="${esc(dirOf(it.p))}">${esc(prettyPath(dirOf(it.p)))}</span>
     </div>`;
-  }
-
-  let observer = null;
-  function setupSentinel() {
-    observer?.disconnect();
-    const s = $('#lib-sentinel');
-    if (!s) return;
-    observer = new IntersectionObserver((ents) => {
-      if (ents.some((e) => e.isIntersecting) && L.shown < L.list.length) renderMore();
-    }, { rootMargin: '1200px' });
-    observer.observe(s);
   }
 
   // Broken thumbnails fall back to the kind badge. Delegated on capture —
@@ -822,14 +899,15 @@
   }
 
   function selectGroup(gk) {
-    const ids = L.list.filter((it) => groupKey(it)[0] === gk).map((it) => it.id);
+    const ids = L.list.filter((it) => groupKey(it) === gk).map((it) => it.id);
     const all = ids.every((id) => L.sel.has(id));
     ids.forEach((id) => (all ? L.sel.delete(id) : L.sel.add(id)));
     syncSelClasses();
   }
 
-  function syncSelClasses() {
+  function syncSelClasses(bar = true) {
     $$('#lib-body .lib-tile, #lib-body .lib-row').forEach((el) => el.classList.toggle('sel', L.sel.has(el.dataset.id)));
+    if (!bar) return;
     $('#lib-selmode')?.classList.toggle('on', L.selMode || L.sel.size > 0);
     updateBulk();
   }
@@ -899,7 +977,7 @@
 
   function renderSide() {
     const side = $('#lib-side');
-    if (!side) return;
+    if (!side || getComputedStyle(side).display === 'none') return; // Archivos shows its own panel
     const v = L.view;
     const counts = {};
     for (const it of L.items) counts[it.k] = (counts[it.k] || 0) + 1;
@@ -974,6 +1052,13 @@
     ], x, y);
   }
 
+  // Types that exist in the library, one tap away.
+  function renderKinds() {
+    const el = $('#lib-kinds'), v = L.view, { kinds, total } = window.AxonLibrary.summary();
+    const tab = (k, label, n) => `<button type="button" class="lib-kind" data-kind="${k}" aria-pressed="${k ? v.type === 'kind' && v.value === k : v.type === 'all'}">${esc(label)}<small>${n.toLocaleString('es-AR')}</small></button>`;
+    const html = L.loaded ? tab('', 'Todo', total) + KINDS.filter((k) => kinds[k.k]).map((k) => tab(k.k, k.label, kinds[k.k])).join('') : '';
+    if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; el.querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }
+  }
   function renderCrumbs() {
     const el = $('#lib-crumbs');
     const v = L.view;
@@ -989,7 +1074,7 @@
       }
       h += `<span class="lib-crumb-sp"></span><button class="lib-crumb-act" id="lib-mkdir">${icon('folder-plus')} Nueva carpeta</button>`;
     } else {
-      const titles = { all: 'Todo', recent: 'Recientes · últimos 30 días', fav: 'Favoritos', tr: 'Transcripciones' };
+      const titles = { all: 'Biblioteca', recent: 'Recientes · últimos 30 días', fav: 'Favoritos', tr: 'Transcripciones' };
       const t = v.type === 'kind' ? KIND[v.value]?.label : v.type === 'col' ? `Colección · ${L.cols.find((c) => c.id === v.value)?.name || ''}` : titles[v.type];
       h = `<span class="lib-crumb-title">${esc(t || '')}</span>`;
       if (v.type === 'col') {
@@ -1278,7 +1363,7 @@
     if (L.list[vIdx]?.k === 'audio') {
       if (next < 0 || next >= queue.length) return;
     } else next = (next + queue.length) % queue.length;
-    vIdx = L.list.findIndex(it => it.id === queue[next].id);
+    vIdx = indexOf(queue[next].id);
     L.cursor = L.list[vIdx].id;
     showItem();
     window.AxonNavigation?.update('library', libraryParams());
@@ -2630,7 +2715,6 @@
     const el = $('#lib-jobs');
     if (!el) return;
     const active = J.list.filter((j) => j.state === 'queued' || j.state === 'running').length;
-    const nav = $('#nav-count-library');
     if (!J.open || !J.list.length) { el.classList.add('hidden'); return; }
     el.classList.remove('hidden');
     el.innerHTML = `<div class="lib-up-h"><b>${active ? `Procesando · ${active}` : 'Trabajos terminados'}</b>
@@ -2656,7 +2740,6 @@
     $('#lj-clear')?.addEventListener('click', async () => { await api('/api/library/tools/jobs/clear', { method: 'POST' }).catch(errToast); pollJobs(0); });
     el.querySelectorAll('[data-cancel]').forEach((b) => b.addEventListener('click', async () => { await api(`/api/library/tools/jobs/${b.dataset.cancel}`, { method: 'DELETE' }).catch(errToast); pollJobs(200); }));
     el.querySelectorAll('[data-open]').forEach((b) => b.addEventListener('click', () => openById(b.dataset.open, !!b.dataset.tr)));
-    if (nav && active) nav.dataset.busy = '1'; else if (nav) delete nav.dataset.busy;
     refreshIcons();
   }
 
@@ -2664,10 +2747,10 @@
     if (!L.byId.has(id)) await load();
     const it = L.byId.get(id);
     if (!it) return toast('El archivo ya no está en la biblioteca', 'error');
-    let i = L.list.findIndex((x) => x.id === id);
+    let i = indexOf(id);
     if (i < 0) {
       setView({ type: 'folder', value: dirOf(it.p) });
-      i = L.list.findIndex((x) => x.id === id);
+      i = indexOf(id);
     }
     if (i < 0) return;
     if (transcript) vPanel = 'tr';
@@ -2899,7 +2982,7 @@
       item:!$('#lib-viewer')?.classList.contains('hidden') ? vItemId : null };
   }
   function captureLibrary() {
-    const snap={cursor:L.cursor,sel:[...L.sel].slice(0,500),scroll:$('#lib-main')?.scrollTop || 0,shown:L.shown,focus:Boolean(document.activeElement?.closest('.lib-tile,.lib-row'))};
+    const snap={cursor:L.cursor,sel:[...L.sel].slice(0,500),scroll:$('#lib-main')?.scrollTop || 0,focus:Boolean(document.activeElement?.closest('.lib-tile,.lib-row'))};
     libraryLocations[`${L.view.type}:${L.view.value || ''}:${L.q}`]=snap;
     const keys=Object.keys(libraryLocations);while(keys.length>40)delete libraryLocations[keys.shift()];
     try{localStorage.setItem('axon:library-locations:v1',JSON.stringify(libraryLocations));}catch{}
@@ -2920,15 +3003,13 @@
     snap ||= libraryLocations[`${L.view.type}:${L.view.value || ''}:${L.q}`];
     L.sel=new Set((snap?.sel || []).filter(id=>L.byId.has(id)));
     L.cursor=L.byId.has(snap?.cursor) ? snap.cursor : null;
-    const focusIndex=L.list.findIndex(it=>it.id===L.cursor);
-    const needed=Math.max(snap?.shown || PAGE,focusIndex+1);
-    while(L.shown<Math.min(needed,L.list.length) && $('#lib-groups'))renderMore();
-    syncSelClasses();markLibraryCursor();
     $('#lib-main').scrollTop=snap?.scroll || 0;
+    if($('#lib-groups'))grid.paint();
+    syncSelClasses();markLibraryCursor();
     if(snap?.focus && L.cursor)$('#lib-body').querySelector(`[data-id="${CSS.escape(L.cursor)}"]`)?.focus({preventScroll:true});
     if(params.item){
-      let i=L.list.findIndex(it=>it.id===params.item);
-      if(i<0 && L.byId.has(params.item)){L.view={type:'all'};L.q='';$('#lib-q').value='';render();i=L.list.findIndex(it=>it.id===params.item);}
+      let i=indexOf(params.item);
+      if(i<0 && L.byId.has(params.item)){L.view={type:'all'};L.q='';$('#lib-q').value='';render();i=indexOf(params.item);}
       if(i>=0){L.cursor=params.item;if(params.panel==='tr')vPanel='tr';openViewer(i,true);if(params.action==='transcribe')openTranscribe([params.item]);}
       else toast('Este archivo ya no está en la biblioteca','warn','',3500);
     }
@@ -2941,23 +3022,18 @@
     rows.forEach(row=>{
       row.tabIndex=row.dataset.id===cursor?0:-1;
       row.classList.toggle('lib-focused',row.dataset.id===L.cursor);
-      row.setAttribute('role','group');row.setAttribute('aria-label',L.list.find(it=>it.id===row.dataset.id)?.n || 'Archivo');
       row.querySelector('[data-act=sel]')?.setAttribute('aria-pressed',String(L.sel.has(row.dataset.id)));
       row.querySelector('[data-act=fav]')?.setAttribute('aria-pressed',String(L.favs.has(row.dataset.id)));
     });
-    $('#lib-groups')?.setAttribute('role','group');$('#lib-groups')?.setAttribute('aria-label','Archivos de la biblioteca');
-
   }
   let libraryType='',libraryTypeTimer;
   function libraryKeyboard(e) {
     if(L.view.type==='shares'||L.view.type==='dupes'||!L.list.length)return false;
     if((e.target.tagName==='BUTTON'||e.target.tagName==='A')&&['Enter',' '].includes(e.key))return false;
-    let index=L.list.findIndex(it=>it.id===L.cursor);
+    const index=indexOf(L.cursor);
     let next=index;
-    const tile=$('#lib-body .lib-tile');
-    const columns=L.layout==='list'?1:Math.max(1,Math.round((tile?.parentElement.clientWidth || 1)/Math.max(1,(tile?.getBoundingClientRect().width || 1)+8)));
-    if(e.key==='ArrowDown')next=index<0?0:index+columns;
-    else if(e.key==='ArrowUp')next=index<0?0:index-columns;
+    if(e.key==='ArrowDown')next=index<0?0:grid.vertical(index,1);
+    else if(e.key==='ArrowUp')next=index<0?0:grid.vertical(index,-1);
     else if(e.key==='ArrowRight')next=index<0?0:index+1;
     else if(e.key==='ArrowLeft')next=index<0?0:index-1;
     else if(e.key==='Home')next=0;
@@ -2972,9 +3048,8 @@
     L.cursor=L.list[next].id;
     if(e.shiftKey){const a=L.lastIdx>=0?L.lastIdx:Math.max(0,index);for(let i=Math.min(a,next);i<=Math.max(a,next);i++)L.sel.add(L.list[i].id);}
     else if(!e.ctrlKey&&!e.metaKey){L.sel=new Set([L.cursor]);L.lastIdx=next;}
-    while(L.shown<=next && L.shown<L.list.length)renderMore();
-    syncSelClasses();markLibraryCursor();
-    const row=$('#lib-body').querySelector(`[data-id="${CSS.escape(L.cursor)}"]`);row?.focus({preventScroll:true});row?.scrollIntoView({block:'nearest'});
+    grid.reveal(next);syncSelClasses();markLibraryCursor();
+    const row=$('#lib-body').querySelector(`[data-id="${CSS.escape(L.cursor)}"]`);row?.focus({preventScroll:true});
     window.AxonNavigation?.checkpoint();return true;
   }
   window.AxonPages ||= {};
@@ -2986,14 +3061,15 @@
     sec.addEventListener('focusin',e=>{const row=e.target.closest('.lib-tile,.lib-row');if(row){L.cursor=row.dataset.id;markLibraryCursor();save();}});
     ['click','keyup','change'].forEach(t=>sec.addEventListener(t,save));
     $('#lib-q').addEventListener('input',()=>setTimeout(save,180));
-    $('#lib-main').addEventListener('scroll',save,{passive:true});
+    let scrolled;$('#lib-main').addEventListener('scroll',()=>{clearTimeout(scrolled);scrolled=setTimeout(save,200);},{passive:true});
+    sec.addEventListener('click',e=>{const b=e.target.closest('.lib-group-sel');if(b)selectGroup(b.dataset.gk);});
     $('#lib-keys').addEventListener('click',()=>openModal('<h3>Teclado en Biblioteca</h3><dl class="shortcut-list"><dt>Flechas · Inicio · Fin</dt><dd>Mover el foco entre archivos</dd><dt>Enter</dt><dd>Abrir el archivo enfocado</dd><dt>Espacio</dt><dd>Seleccionar o deseleccionar</dd><dt>Shift + flechas</dt><dd>Extender selección</dd><dt>Ctrl/⌘ + flechas</dt><dd>Mover foco sin cambiar selección</dd><dt>/ · escribir un nombre</dt><dd>Buscar o saltar a un archivo</dd><dt>Filtros en la búsqueda</dt><dd>tipo:video · ext:jpg · &gt;100mb · &lt;5mb (combinables con texto)</dd><dt>Esc · ← · → en el visor</dt><dd>Volver o cambiar de archivo</dd></dl><button class="btn-secondary" data-close>Cerrar</button>'));
     markLibraryCursor();
   }
   const previousRender=render;render=function(...args){
     previousRender(...args);markLibraryCursor();
     if (vItemId && !$('#lib-viewer')?.classList.contains('hidden')) {
-      const index=L.list.findIndex(it=>it.id===vItemId);
+      const index=indexOf(vItemId);
       if(index>=0){vIdx=index;viewerBar();syncViewerNavigation();}
       else closeViewer(false);
     }
@@ -3004,9 +3080,6 @@
     ensureDom();
     wireLibraryNavigation();
     document.addEventListener('axon:authenticated', () => {
-      api('/api/library/status').then(s => {
-        const nc = $('#nav-count-library'); if(nc && s.count) nc.textContent = s.count.toLocaleString('es-AR');
-      }).catch(() => {});
       pollJobs(1500);
     }, { once: true });
   }
@@ -3032,7 +3105,7 @@
     if (ext === 'ts' || ext === 'mts') return String(nameOrPath).includes('/') ? pathIndex().get(String(nameOrPath))?.k || null : null;
     return KIND_BY_EXT[ext] || null;
   };
-  let pathMap = null;
+  let pathMap = null, summaryCache = null;
   const pathIndex = () => (pathMap ||= new Map(L.items.map((it) => [it.p, it])));
 
   function mergeItems(list) {
@@ -3042,7 +3115,7 @@
       if (known) { Object.assign(known, it); continue; }
       L.items.push(it); L.byId.set(it.id, it); added = true;
     }
-    if (added) pathMap = null;
+    if (added) { L.items = L.items.slice(); pathMap = null; summaryCache = null; }
   }
 
   // Returns the library items for the paths; the server indexes each file on demand, wherever it lives.
@@ -3081,16 +3154,23 @@
     },
     peek: (p) => pathIndex().get(p) || null,
     summary() {
-      const kinds = {};
-      for (const it of L.items) kinds[it.k] = (kinds[it.k] || 0) + 1;
-      const cut = Date.now() - 30 * 86400e3;
-      return {
-        loaded: L.loaded, total: L.items.length, kinds, recent: L.items.filter((it) => it.m >= cut).length,
-        favs: L.favs.size, transcripts: L.items.filter((it) => it.tr).length, shares: L.sharesCount,
+      if (summaryCache?.items === L.items && summaryCache.shares === L.sharesCount && Date.now() - summaryCache.at < 600_000) return summaryCache.value;
+      const kinds = {}, cut = Date.now() - 30 * 86400e3, perRoot = new Map();
+      let recent = 0, transcripts = 0;
+      for (const it of L.items) {
+        kinds[it.k] = (kinds[it.k] || 0) + 1;
+        if (it.m >= cut) recent++;
+        if (it.tr) transcripts++;
+        const r = rootOf(it.p); perRoot.set(r, (perRoot.get(r) || 0) + 1);
+      }
+      const value = {
+        loaded: L.loaded, total: L.items.length, kinds, recent, favs: L.favs.size, transcripts, shares: L.sharesCount,
         collections: L.cols.map((c) => ({ id: c.id, name: c.name, count: c.ids.length })),
-        roots: [...new Set([L.uploadRoot, ...L.roots])].filter(Boolean).map((r) => ({ path: r, upload: r === L.uploadRoot, count: L.items.filter((it) => rootOf(it.p) === r).length })),
+        roots: [...new Set([L.uploadRoot, ...L.roots])].filter(Boolean).map((r) => ({ path: r, upload: r === L.uploadRoot, count: perRoot.get(r) || 0 })),
         directories: L.directories,
       };
+      if (L.loaded) summaryCache = { items: L.items, shares: L.sharesCount, at: Date.now(), value };
+      return value;
     },
     resolve: resolvePaths,
     share: withItems('crear un link para compartir', (items) => openShareModal(items.map((it) => it.id))),

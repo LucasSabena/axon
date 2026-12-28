@@ -30,10 +30,11 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y restic ffmpeg libreoffice-writer libreoffice-calc libreoffice-impress fonts-crosextra-carlito fonts-crosextra-caladea fonts-liberation bubblewrap poppler-utils
       - name: Permit the document namespace launcher on Ubuntu
         run: |
-          # Keep Ubuntu's global userns restrictions. This profile only grants
-          # Bubblewrap the namespaces needed to build its private sandbox.
-          sudo apparmor_parser -r deployment/document-preview.apparmor
-          bwrap --unshare-all --die-with-parent --cap-drop ALL --ro-bind / / true
+          # Ubuntu 26.04 ships its own Bubblewrap profile; loading a second one for
+          # the same binary makes both conflict and breaks it. Ours only fills the
+          # gap on 24.04. Ubuntu's global userns restrictions stay in place.
+          sandbox() { bwrap --unshare-all --die-with-parent --cap-drop ALL --ro-bind / / true; }
+          sandbox || { sudo apparmor_parser -r deployment/document-preview.apparmor && sandbox; }
       - name: Install locked packages
         run: pnpm install --frozen-lockfile
       - name: Typecheck and frontend syntax

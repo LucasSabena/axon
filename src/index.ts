@@ -6,6 +6,8 @@ import { browserWriteGuard, requestOriginAllowed, safePairTarget } from './brows
 import { serveStatic } from 'hono/bun';
 import { captureRequestPeer, requestPeer } from './request-peer';
 import { compress } from 'hono/compress';
+import { pumpToSocket, sendPaced, socketDrained } from './socket-pump';
+import { AssetVersions, IMMUTABLE } from './static-cache';
 import { readFile, writeFile, mkdir } from 'fs/promises';
 import { existsSync } from 'fs';
 import * as path from 'path';
@@ -155,7 +157,7 @@ import { PlatformStore } from './platform/store';
 import { ProjectHub, hubContainers, hubTerminals, inside } from './platform/projects';
 import { Diagnostics } from './platform/diagnostics';
 import { machineApi, registerPlatformRoutes } from './platform/api';
-import { auditMutations } from './platform/audit';
+import { auditMutations, isReadOnlyPost } from './platform/audit';
 import { contextWorker } from './agent-context';
 import { consumptionWorker } from './agent-consumption';
 import { Backups, registerBackups, hostDataDirectory } from './platform/backups';
@@ -604,7 +606,7 @@ app.get('/api/health', c => {
 app.use('/api/*', requireAuth);
 registerAnalyticsAdmin(app, analyticsDeps, analyticsStore);
 app.use('/api/*',async(c,next)=>{
-  if(!['GET','HEAD'].includes(c.req.method)&&/^\/api\/(files|library|projects|compose|agents)(?:\/|$)/.test(c.req.path))await hostVolumes.snapshot(true);
+  if(!['GET','HEAD'].includes(c.req.method)&&!isReadOnlyPost(c.req.method,c.req.path)&&/^\/api\/(files|library|projects|compose|agents)(?:\/|$)/.test(c.req.path))await hostVolumes.snapshot(true);
   await next();
 });
 app.use('/api/*',auditMutations(platformStore,(pathname,resource) => {
@@ -1997,6 +1999,7 @@ app.get('/p/:port', (c) => c.redirect(`/p/${c.req.param('port')}/`));
 
 // ---------- Static ----------
 
+const assetVersions = new AssetVersions('./public');
 // Static assets must not be served stale — index.html/app.js change on every
 // deploy. Explicit per-route Cache-Control wins; these defaults only cover
 // the statics that set none (brand assets, fonts, manifest).
@@ -2006,6 +2009,10 @@ app.use('/*', async (c, next) => {
   const p = c.req.path;
   if (p === '/' || p.endsWith('.html')) {
     c.header('Cache-Control', 'private, no-store');
+  } else if (c.res.status === 200 && await assetVersions.matches(p, c.req.query('v'))) {
+    // The URL names this exact content, so no visit needs to download it again.
+    c.header('Cache-Control', IMMUTABLE);
+    return;
   } else if (p.endsWith('.js') || p.endsWith('.css') || p.endsWith('.webmanifest')) {
     c.header('Cache-Control', 'no-store');
   } else if (p.startsWith('/icons/') || p.startsWith('/marca/') || p.startsWith('/fonts/') || p.includes('/vendor/')) {
@@ -2406,38 +2413,15 @@ async function startTermSocket(ws: Bun.ServerWebSocket<WsData>): Promise<void> {
     const h = await hostExec(terminalHistoryCommand(session), { user: 'user', timeoutMs: 6000 }).catch(() => null);
     const text = (h?.stdout || '').replace(/\n+$/, '');
     if (text && text.length < 8_000_000 && ws.readyState === WebSocket.OPEN) {
-      try { ws.send('\x1b[0m' + text.replace(/\r?\n/g, '\r\n') + '\x1b[0m\r\n' + '\r\n'.repeat(Math.max(0, rows - 1))); } catch { /* closed */ }
+      await sendPaced(ws, '\x1b[0m' + text.replace(/\r?\n/g, '\r\n') + '\x1b[0m\r\n' + '\r\n'.repeat(Math.max(0, rows - 1)));
     }
   }
   if (ws.readyState !== WebSocket.OPEN) return;
   const cmd = hostTerminalCommand({ session, cols, rows, exec: t.exec, marker });
   const proc = hostSpawnInteractive(cmd, { user: 'user' });
   t.proc = proc;
-  const pump = async (stream: ReadableStream<Uint8Array> | undefined) => {
-    if (!stream) return;
-    const r = stream.getReader();
-    let dropWarned = false;
-    try {
-      while (true) {
-        const { done, value } = await r.read();
-        if (done) break;
-        if (ws.readyState !== WebSocket.OPEN) break;
-        try {
-          // send() returns 0 under backpressure and -1 on a dead socket —
-          // ignoring it corrupts the xterm stream (partial frames). Drop the
-          // chunk and flag the gap once, so the PTY keeps draining.
-          const sent = ws.send(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength) as ArrayBuffer);
-          if (sent < 0) break;
-          if (sent === 0 && !dropWarned) {
-            dropWarned = true;
-            try { ws.send('\r\n\x1b[33m[axon] Conexión lenta: se descartó parte de la salida.\x1b[0m\r\n'); } catch { /* best-effort */ }
-          }
-        } catch { break; }
-      }
-    } catch { /* closed */ }
-  };
-  pump(proc.stdout as ReadableStream<Uint8Array>);
-  pump(proc.stderr as ReadableStream<Uint8Array>);
+  void pumpToSocket(proc.stdout as ReadableStream<Uint8Array>, ws);
+  void pumpToSocket(proc.stderr as ReadableStream<Uint8Array>, ws);
   proc.exited.then(() => { try { ws.close(); } catch { /* closed */ } });
 }
 
@@ -2545,6 +2529,8 @@ export default {
     return app.fetch(req, server);
   },
   websocket: {
+    perMessageDeflate: true,
+    drain: socketDrained,
     open(ws: Bun.ServerWebSocket<WsData>) {
       armWsRevalidation(ws);
       if (ws.readyState !== WebSocket.OPEN) return;
@@ -2601,6 +2587,7 @@ export default {
       else try { ws.close(1011); } catch { /* closed — don't buffer against a dead upstream */ }
     },
     close(ws: Bun.ServerWebSocket<WsData>) {
+      socketDrained(ws);
       const cred = wsCredentials.get(ws.data);
       if (cred?.timer) clearInterval(cred.timer);
       if (cred?.sid) { const sockets = sessionSockets.get(cred.sid); sockets?.delete(ws); if (!sockets?.size) sessionSockets.delete(cred.sid); }

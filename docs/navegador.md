@@ -9,12 +9,16 @@ La pestaña **Navegador** muestra Google Chrome real corriendo en el host, con s
 
 ## Qué se ve en la pestaña
 
+Una sola barra arriba y el resto del espacio para el visor:
+
 - **Selector Servidor / Agentes**: cada uno tiene su pantalla virtual y su visor noVNC.
-- **Barra de estado**: CPU y RAM del servicio elegido, cantidad de pestañas y agentes conectados por CDP.
+- **Abrir una dirección**: escribís `github.com` o `localhost:3000` y se abre en una pestaña nueva del Chrome elegido. Va por CDP, así que también sirve cuando el visor está lento o no conecta.
+- **Estado**: CPU y RAM del servicio elegido, cantidad de pestañas y agentes conectados por CDP.
   El CPU es la suma de **todos** los procesos del servicio (pestañas + GPU + red + Xvfb + VNC), así que puede pasar de 100 %: 224 % son 2,24 núcleos.
-- **Tira de pestañas**: la que está al frente, la que acaba de navegar un agente (borde punteado), el % de JS de cada una y un botón para cerrarla. Un clic trae la pestaña al frente.
+- **Tira de pestañas** (sólo en el celular, donde la barra de Chrome queda chica; en la computadora se usan las pestañas del propio Chrome): la que está al frente, la que acaba de navegar un agente (borde punteado), el % de JS de cada una y un botón para cerrarla. Un clic trae la pestaña al frente.
 - **Seguir al agente** (activado por defecto): si un agente navega en una pestaña de fondo, AXON la trae al frente sola para que el visor muestre lo mismo que ve él.
 - **Gestionar**: por pestaña, congelar/descongelar y cerrar; agentes conectados (con desconectar); reiniciar el navegador; registro de limpieza automática.
+- **Calidad del visor**: entrando por el dominio público, noVNC pide calidad 4 y compresión 6 (medido: 0,6 MB por cuadro completo de 1600×900 en vez de 1,2 MB, con la misma demora por tecla, ~25 ms). Desde `localhost` o una IP queda en 6 y 2.
 - **Vista en vivo**: en vez del visor noVNC, una captura de la pestaña cada ~2 s por HTTP (`/api/browser/screenshot`). No usa WebSocket, así que funciona en redes móviles que cortan el `Upgrade`; es nítida y liviana. Es de sólo lectura: para interactuar, «Controlar» (noVNC) o «Abrir aparte». Si el visor no conecta en ~12 s, AXON pasa solo a esta vista.
 
 Congelar usa `Page.setWebLifecycleState`: la pestaña sigue abierta y con su estado, pero deja de correr. Es la forma de cortar el CPU de una página que quedó girando sin cerrarla ni perder lo que tenía.

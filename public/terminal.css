@@ -1,11 +1,11 @@
 /* AXON terminal — tabs, split panes, search, touch keys. */
 #tab-terminal.tab-content.active { gap: 0; height: 100%; min-height: 0; background: var(--terminal-bg, #0b0e14); }
-#tab-terminal .tx-bar { display: flex; align-items: center; gap: 4px; min-height: 42px; padding: 4px 6px 0; background: var(--bg-panel); border-bottom: 1px solid var(--border); }
-#tab-terminal .tx-tabs { display: flex; align-items: flex-end; gap: 2px; flex: 1 1 auto; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; align-self: stretch; }
+#tab-terminal .tx-bar { display: flex; align-items: center; gap: 4px; min-height: 46px; padding: 0 8px; background: var(--terminal-bg, #0b0e14); border-bottom: 1px solid var(--border); }
+#tab-terminal .tx-tabs { display: flex; align-items: center; gap: 4px; flex: 1 1 auto; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; align-self: stretch; }
 #tab-terminal .tx-tabs::-webkit-scrollbar { display: none; }
-.tx-tab { position: relative; display: flex; align-items: center; flex: 0 1 200px; min-width: 96px; max-width: 220px; height: 36px; border-radius: var(--radius-sm) var(--radius-sm) 0 0; color: var(--text-dim); }
-.tx-tab:hover { background: var(--bg-hover); color: var(--text); }
-.tx-tab.active { background: var(--terminal-bg, #0b0e14); color: var(--text); box-shadow: inset 0 2px 0 var(--accent); }
+.tx-tab { position: relative; display: flex; align-items: center; flex: 0 1 200px; min-width: 96px; max-width: 220px; height: 32px; border-radius: 8px; color: var(--text-dim); }
+.tx-tab:hover { background: var(--fill); color: var(--text); }
+.tx-tab.active { background: var(--fill-strong); color: var(--text); }
 .tx-tab-main { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; height: 100%; padding: 0 4px 0 12px; border: 0; background: none; color: inherit; font: 500 12.5px var(--font-sans); cursor: pointer; text-align: left; }
 .tx-tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tx-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--text-faint); transition: background .2s; }
@@ -20,9 +20,9 @@
 .tx-tab-x svg, .tx-icon svg { width: 15px; height: 15px; }
 .tx-rename { width: 100%; min-width: 0; padding: 3px 6px; border: 1px solid var(--accent); border-radius: 5px; background: var(--bg-canvas); color: var(--text); font: inherit; }
 .tx-icon { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--text-dim); cursor: pointer; }
-.tx-icon:hover { background: var(--bg-hover); color: var(--text); }
+.tx-icon:hover { background: var(--fill); color: var(--text); }
 .tx-icon:focus-visible, .tx-tab-main:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.tx-actions { display: flex; gap: 2px; margin-left: auto; padding-left: 6px; border-left: 1px solid var(--border); }
+.tx-actions { display: flex; gap: 2px; margin-left: auto; padding-left: 6px; }
 
 .tx-search { display: flex; align-items: center; gap: 6px; padding: 6px 10px; background: var(--bg-panel); border-bottom: 1px solid var(--border); color: var(--text-dim); }
 .tx-search[hidden] { display: none; }

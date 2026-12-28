@@ -10,8 +10,7 @@
   async function init() {
     // The live container mounts public/ directly. Keep its existing Salud view
     // intact until a backend containing these routes has been deployed.
-    try { const me = await api('/api/me'); if (!me.authenticated || !me.capabilities?.includes('optimizer-idle-guard')) return; }
-    catch { return; }
+    if (!window.AxonCapabilities?.includes('optimizer-idle-guard')) return;
     const tab = $('#tab-ops');
     if (!tab || root()) return;
     const section = document.createElement('div'); section.id = 'optimizer';

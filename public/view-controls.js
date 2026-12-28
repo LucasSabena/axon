@@ -45,8 +45,14 @@
     const target=sec.querySelector('tbody, #programs-grid');
     if(target){const o=new MutationObserver(()=>{progress.classList.add('hidden');o.disconnect();});o.observe(target,{childList:true});setTimeout(()=>{o.disconnect();progress.classList.add('hidden');},90_000);}
   });
-  const browserForm=document.createElement('form');browserForm.className='view-tools';browserForm.innerHTML='<input type="url" class="filter-input" aria-label="URL para abrir en el servidor" placeholder="https://… o http://localhost:puerto" required><button class="btn-primary" type="submit">Abrir en el servidor</button>';
-  document.querySelector('#browser-bar').after(browserForm);
-  browserForm.addEventListener('submit',e=>{e.preventDefault();AxonUI.busy(browserForm.querySelector('button'),()=>openInServerBrowser(browserForm.querySelector('input').value));});
+  const browserForm=document.querySelector('#browser-address');
+  browserForm.addEventListener('submit',async e=>{
+    e.preventDefault();
+    const input=browserForm.querySelector('input'),text=input.value.trim();if(!text)return;
+    // "localhost:3000" and "github.com" are enough, like in any browser.
+    const url=/^[a-z][a-z0-9+.-]*:\/\//i.test(text)?text:/^(localhost|\d{1,3}(\.\d{1,3}){3})(:|\/|$)/i.test(text)?'http://'+text:'https://'+text;
+    browserForm.classList.add('is-busy');
+    try{if(await openInServerBrowser(url)){input.value='';input.blur();}}finally{browserForm.classList.remove('is-busy');}
+  });
   refreshIcons();
 })();

@@ -490,11 +490,11 @@
     refreshIcons();
   }
 
-  call('/api/temp/links/tools').then((t) => {
+  window.AxonWhen(['temp'], () => call('/api/temp/links/tools').then((t) => {
     const miss = [!t.ytdlp && 'yt-dlp (videos de plataformas)', !t.gallerydl && 'gallery-dl (carruseles de imágenes)'].filter(Boolean);
     const n = q('[data-tools-note]');
     if (miss.length) { n.textContent = `Falta instalar: ${miss.join(' y ')}. Sin eso, algunos links no funcionan.`; n.hidden = false; }
-  }).catch(() => {});
+  }).catch(() => {}));
 
   // ---------- Ciclo de vida ----------
   const visible = () => root.isConnected && root.getClientRects().length > 0;

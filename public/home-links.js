@@ -1,9 +1,9 @@
 (() => {
   'use strict';
   const panel=document.createElement('section');panel.className='maint-panel';panel.id='home-links-panel';
-  panel.innerHTML=`<h2>Tus accesos</h2><p>Abrí tus servicios y enlaces favoritos.</p><p id="home-links-status" role="status"></p><label>Buscar accesos<input id="home-links-filter" type="search" placeholder="Nombre, grupo o URL"></label><div id="home-links-list"></div><details><summary>Agregar desde Dominios y servicios</summary><p>Reutiliza los dominios configurados y su última observación. No genera consultas nuevas.</p><p id="home-sources-status" role="status"></p><div id="home-sources-list"></div></details><details><summary>Agregar o editar un acceso</summary><form id="home-links-form"><label>Nombre<input name="name" required maxlength="100"></label><label>URL<input name="url" required maxlength="2048" placeholder="https://…"></label><label>Grupo<input name="group" required value="Personal" maxlength="80"></label><button class="btn-primary" type="submit">Guardar acceso</button></form></details><details><summary>Importar accesos de Homepage</summary><p>Pegá services.yaml o bookmarks.yaml de Homepage. Se revisan sólo nombre, URL y grupo; widgets, credenciales y parámetros se omiten.</p><label>Configuración<textarea id="home-links-source" rows="5" maxlength="250000"></textarea></label><button id="home-links-preview" class="btn-secondary">Ver importación</button><div id="home-links-preview-content"></div></details><a href="/api/home/export" download>Exportar accesos JSON</a>`;
-  const spot=document.querySelector('.home-quick');
-  if(spot)spot.after(panel);
+  panel.innerHTML=`<h2>Tus accesos</h2><p id="home-links-status" role="status"></p><label class="home-links-search" hidden><span class="sr-only">Buscar accesos</span><input id="home-links-filter" type="search" placeholder="Buscar accesos"></label><div id="home-links-list"></div><details><summary>Agregar desde Dominios y servicios</summary><p>Reutiliza los dominios configurados y su última observación. No genera consultas nuevas.</p><p id="home-sources-status" role="status"></p><div id="home-sources-list"></div></details><details><summary>Agregar o editar un acceso</summary><form id="home-links-form"><label>Nombre<input name="name" required maxlength="100"></label><label>URL<input name="url" required maxlength="2048" placeholder="https://…"></label><label>Grupo<input name="group" required value="Personal" maxlength="80"></label><button class="btn-primary" type="submit">Guardar acceso</button></form></details><details><summary>Importar accesos de Homepage</summary><p>Pegá services.yaml o bookmarks.yaml de Homepage. Se revisan sólo nombre, URL y grupo; widgets, credenciales y parámetros se omiten.</p><label>Configuración<textarea id="home-links-source" rows="5" maxlength="250000"></textarea></label><button id="home-links-preview" class="btn-secondary">Ver importación</button><div id="home-links-preview-content"></div></details><a href="/api/home/export" download>Exportar accesos JSON</a>`;
+  const spot=document.querySelector('#home-links-slot');
+  if(spot)spot.replaceWith(panel);
   else{const dash=document.querySelector('#tab-dashboard');if(!dash)return;dash.append(panel);}
   let state={links:[],revision:''},editing=null,preview=null,sources=[];
   const msg=(s,error=false)=>{const e=panel.querySelector('#home-links-status');e.textContent=s;e.classList.toggle('maint-error',error);};
@@ -14,14 +14,24 @@
     panel.querySelector('#home-sources-status').textContent=known.status==='fulfilled'?(known.value?.coverage||''):'No se pudieron cargar los dominios. Tus accesos siguen disponibles.';
     render();
   }
+  function statusOf(link){try{return sources.find(s=>new URL(s.url,location.origin).origin===new URL(link.url,location.origin).origin)||null;}catch{return null;}}
   function statusLabel(link){
-    let known=null;
-    try{known=sources.find(s=>new URL(s.url,location.origin).origin===new URL(link.url,location.origin).origin);}catch{known=null;}
+    const known=statusOf(link);
     if(!known)return 'Sin observación asociada';
     const label={up:'Dominio disponible',warn:'Dominio con advertencia',down:'Dominio sin respuesta',unknown:'Sin observación reciente'}[known.status];
     return label+(known.observedAt?' · '+new Date(known.observedAt).toLocaleTimeString():'');
   }
-  function render(){const q=panel.querySelector('#home-links-filter').value.toLowerCase();const rows=state.links.filter(l=>`${l.name} ${l.url} ${l.group}`.toLowerCase().includes(q));panel.querySelector('#home-links-list').innerHTML=rows.map(l=>`<div class="maint-link-row"><a href="${esc(l.url)}" ${String(l.url||'').startsWith('/')?'':'target="_blank" rel="noopener noreferrer"'}><b>${l.favorite?'★ ':''}${esc(l.name)}</b><small>${esc(l.group)} · ${esc(l.url)}</small><small>${esc(statusLabel(l))}</small></a><button class="btn-secondary" data-id="${l.id}" data-action="favorite" aria-label="${l.favorite?'Quitar':'Marcar'} favorito: ${esc(l.name)}">${l.favorite?'★':'☆'}</button><button class="btn-secondary" data-id="${l.id}" data-action="up" aria-label="Subir ${esc(l.name)}">↑</button><button class="btn-secondary" data-id="${l.id}" data-action="edit">Editar</button><button class="btn-secondary" data-id="${l.id}" data-action="remove">Quitar</button></div>`).join('')||'<p>No hay accesos para esta búsqueda.</p>';
+  const mark=l=>{try{return new URL(l.url,location.origin).hostname.replace(/^www\./,'');}catch{return l.url;}};
+  const tint=text=>[...text].reduce((n,ch)=>(n*31+ch.charCodeAt(0))%360,7);
+  const tool=(l,action,ic,label)=>`<button type="button" class="icon-btn" data-id="${l.id}" data-action="${action}" aria-label="${label} ${esc(l.name)}" title="${label}">${icon(ic)}</button>`;
+  function render(){
+    panel.querySelector('.home-links-search').hidden=state.links.length<9;
+    const q=panel.querySelector('#home-links-filter').value.toLowerCase();
+    const rows=state.links.filter(l=>`${l.name} ${l.url} ${l.group}`.toLowerCase().includes(q));
+    panel.querySelector('#home-links-list').innerHTML=rows.map(l=>{
+      const known=statusOf(l);
+      return `<div class="maint-link-row"><a href="${esc(l.url)}" title="${esc(l.url)}" ${String(l.url||'').startsWith('/')?'':'target="_blank" rel="noopener noreferrer"'}><i class="home-link-mark" style="--h:${tint(l.name)}" aria-hidden="true">${esc([...l.name.trim()][0]?.toUpperCase()||'·')}</i><span><b>${l.favorite?'★ ':''}${esc(l.name)}</b><small>${known?`<i class="home-link-dot" data-state="${esc(known.status)}"></i>`:''}${esc(l.group||mark(l))}<span class="sr-only"> · ${esc(statusLabel(l))}</span></small></span></a><span class="home-link-tools">${tool(l,'favorite','star',l.favorite?'Quitar de favoritos:':'Marcar como favorito:')}${tool(l,'up','arrow-up','Subir')}${tool(l,'edit','pencil','Editar')}${tool(l,'remove','trash-2','Quitar')}</span></div>`;
+    }).join('')||`<p>${state.links.length?'No hay accesos para esta búsqueda.':'Guardá acá tus servicios y páginas de todos los días.'}</p>`;
     panel.querySelector('#home-sources-list').innerHTML=sources.map(l=>`<div class="maint-link-row"><span><b>${esc(l.name)}</b><small>${esc(l.group)} · ${l.serviceType==='docker'?'Docker':'Proceso'} · ${esc(statusLabel(l))}</small></span><button class="btn-secondary" data-source="${l.id}" ${state.links.some(x=>x.id===l.id)?'disabled':''}>${state.links.some(x=>x.id===l.id)?'Agregado':'Agregar acceso'}</button></div>`).join('')||'<p>No hay dominios configurados para agregar.</p>';
   }
   async function save(links){const r=await api('/api/home/links',{method:'POST',body:{links,revision:state.revision}});state=Array.isArray(r?.links)?r:{links,revision:r?.revision||state.revision};render();msg('Accesos guardados.');}

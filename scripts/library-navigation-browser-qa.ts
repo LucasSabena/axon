@@ -17,7 +17,7 @@ try{
   await page.goto(origin+'/archivos');await page.locator('#username').fill('qa');await page.locator('#password').fill('axon-local-qa');await page.locator('#login-form button[type=submit]').click();
   await page.waitForFunction(()=>(window as any).AxonNavigation?.ready);
   await page.locator('#fm-location').waitFor({state:'attached'});
-  await page.waitForFunction(()=>(document.querySelector('#fm-location') as HTMLInputElement)?.value.startsWith('/tmp/axon-polish-qa-'));
+  await page.waitForFunction(()=>(document.querySelector('#fm-location') as HTMLInputElement)?.value.includes('/axon-polish-qa-'));
   const root=await page.locator('#fm-location').inputValue();
   assert((await readFile(root+'/.axon-qa-owned','utf8')).includes('isolated-qa'),'Fixture ownership');
   const folder=root+'/external-drive/photos';await mkdir(folder,{recursive:true});

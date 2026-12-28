@@ -365,7 +365,6 @@
         if (typeof loaders === 'object') loaders.ops = () => { base?.(); refresh(); };
         document.addEventListener('axon:section', (ev) => { if (ev.detail === 'ops') refresh(); else clearInterval(st.timer); });
         document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
-        api('/api/health/overview').then((o) => { st.overview = o; }).catch(() => {});
         if (document.querySelector('.tab-btn[data-tab="ops"]')?.classList.contains('active')) refresh();
       } else if (++tries > 100) clearInterval(wait);
     }, 100);

@@ -55,18 +55,29 @@ test('installer steps run as root, keep the file on failure, and honor the force
  expect(installerSlug('x.tar.gz')).toBe('x');
 });
 function luminance(hex:string){const rgb=hex.slice(1).match(/../g)!.map(x=>parseInt(x,16)/255).map(x=>x<=0.04045?x/12.92:((x+.055)/1.055)**2.4);return rgb[0]*.2126+rgb[1]*.7152+rgb[2]*.0722;}
+const hexes=(hex:string)=>hex.slice(1).match(/../g)!.map(x=>parseInt(x,16));
 function contrast(a:string,b:string){const x=luminance(a),y=luminance(b);return(Math.max(x,y)+.05)/(Math.min(x,y)+.05);}
 test('20 complete appearance presets have readable text and distinct geometry / fonts',()=>{
  const {presets}=(globalThis as any).AxonThemes;
  for(const mode of ['light','dark'])expect(presets.filter((t:any)=>t.mode===mode).length).toBeGreaterThanOrEqual(10);
  expect(new Set(presets.map((t:any)=>t.id)).size).toBe(20);
  for(const t of presets){
-  for(const field of ['font-sans','font-mono','row-pad-y','radius','shadow-modal','header-h','sidebar-w'])expect(t.tokens[field]).toBeTruthy();
+  for(const field of ['font-sans','font-mono','row-pad-y','radius','shadow-modal'])expect(t.tokens[field]).toBeTruthy();
   for(const bg of ['bg-canvas','bg-panel','bg-elevated']){
    expect(contrast(t.tokens.text,t.tokens[bg])).toBeGreaterThanOrEqual(4.5);
    expect(contrast(t.tokens['text-dim'],t.tokens[bg])).toBeGreaterThanOrEqual(4.5);
   }
   expect(contrast(t.tokens.accent,t.tokens['accent-contrast'])).toBeGreaterThanOrEqual(4.5);
+ }
+ // The secondary greys the page really uses also read on the menu and on tinted buttons.
+ for(const t of presets){
+  const grey=(globalThis as any).AxonThemes.readable(t),ink=hexes(t.tokens.text),canvas=hexes(t.tokens['bg-canvas']),raised=hexes(t.tokens['bg-elevated']);
+  const blend=(a:number[],b:number[],part:number)=>a.map((v,i)=>v*part+b[i]*(1-part));
+  const menu=t.mode==='dark'?blend(canvas,[0,0,0],.62):blend(canvas,raised,.88);
+  for(const surface of [menu,hexes(t.tokens['bg-panel'])]){
+   const tinted='#'+blend(ink,surface,t.mode==='dark'?.11:.09).map(v=>Math.round(v).toString(16).padStart(2,'0')).join('');
+   for(const key of ['text-dim','text-faint'])expect(contrast(grey[key],tinted)).toBeGreaterThanOrEqual(4.5);
+  }
  }
  expect(new Set(presets.map((t:any)=>t.tokens['font-sans'])).size).toBeGreaterThanOrEqual(4);
  expect(new Set(presets.map((t:any)=>t.tokens.radius)).size).toBeGreaterThanOrEqual(8);

@@ -12,7 +12,10 @@
   document.body.append(panel);
   bell.setAttribute('aria-controls','notif-panel'); bell.setAttribute('aria-expanded','false'); bell.setAttribute('aria-label','Notificaciones');
   function badgeCount(count) { unread=count;badge.classList.toggle('hidden',!count);badge.textContent=count>99?'99+':String(count||'');bell.setAttribute('aria-label',count?`Notificaciones, ${count} sin leer`:'Notificaciones'); }
-  function position() { const r=bell.getBoundingClientRect();panel.style.top=`${r.bottom+8}px`;panel.style.right=`${Math.max(8,innerWidth-r.right)}px`;panel.style.maxHeight=`${Math.max(200,innerHeight-r.bottom-24)}px`; }
+  function position() {
+    const r=bell.getBoundingClientRect(), menu=bell.closest('.sidebar');
+    if(menu){const left=Math.min(document.querySelector('.main-area').getBoundingClientRect().left+8,innerWidth-panel.offsetWidth-8);Object.assign(panel.style,{top:'auto',right:'auto',left:`${left}px`,bottom:'16px',maxHeight:`${Math.min(680,innerHeight-32)}px`});return;}
+    panel.style.left=panel.style.bottom='auto';panel.style.top=`${r.bottom+8}px`;panel.style.right=`${Math.max(8,innerWidth-r.right)}px`;panel.style.maxHeight=`${Math.max(200,innerHeight-r.bottom-24)}px`; }
   function toggle(value) { open=value;panel.classList.toggle('hidden',!open);bell.setAttribute('aria-expanded',String(open));if(open){position();void refresh();}else bell.focus({preventScroll:true}); }
   function render() {
     document.querySelector('#notif-list').innerHTML=events.length?events.slice(0,displayCount).map(ev=>`<button class="notif-item${ev.read?'':' notif-item-unread'}" data-id="${esc(ev.id)}" aria-pressed="${ev.read?'true':'false'}"><span class="notif-ic">${icon(({alert:'triangle-alert',job:'circle-check',domain:'globe',auth:'shield',file:'file',agent:'bot',system:'cpu'})[ev.type]||'info')}</span><span class="notif-body"><span class="notif-item-title">${esc(ev.title)}</span>${ev.detail?`<span class="notif-detail">${esc(ev.detail)}</span>`:''}<span class="notif-time">${relTime(ev.t)} · ${ev.read?'Leída':'Sin leer'}</span></span></button>`).join(''):'<div class="notif-empty">Sin notificaciones</div>';

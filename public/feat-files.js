@@ -4534,7 +4534,7 @@
   document.addEventListener('drop', dndEnd); // dropped outside → clear state
 
   // Trash location — resolved once; needed for in-trash behaviors.
-  document.addEventListener('axon:authenticated', () => api('/api/files/trash/info').then(r => { S.trashDir = r.dir; S.trashDirs = r.dirs || [r.dir]; }).catch(() => {}), { once: true });
+  window.AxonWhen(['files', 'library'], () => api('/api/files/trash/info').then(r => { S.trashDir = r.dir; S.trashDirs = r.dirs || [r.dir]; }).catch(() => {}));
   // Location snapshots contain UI state only, never editor contents.
   const fileLocations = (() => { try { const d=JSON.parse(localStorage.getItem('axon:file-locations:v1') || '{}');return d && typeof d==='object' && !Array.isArray(d)?d:{}; } catch { return {}; } })();
   function fileParams() {

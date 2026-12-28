@@ -16,22 +16,24 @@ style.textContent = `
 .content:has(> #tab-logs.active) { padding: 0; overflow: hidden; }
 #tab-logs.tab-content.active {
   display: flex; flex-direction: column;
-  height: calc(100vh - var(--header-h)); height: calc(100dvh - var(--header-h));
+  height: 100%;
   max-width: none; padding: 0;
 }
 #tab-logs .logs-toolbar {
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
   padding: 8px 10px; border-bottom: 1px solid var(--border);
-  background: var(--bg-panel);
 }
-#tab-logs .logs-src { min-width: 200px; max-width: 300px; }
-#tab-logs select.filter-input { appearance: auto; }
-#tab-logs .logs-search { min-width: 0; width: 150px; }
-#tab-logs .logs-filter { min-width: 0; width: 110px; }
+#tab-logs .logs-toolbar .filter-input { height: 32px; margin: 0; padding: 0 11px; border: 0; border-radius: 9px; background-color: var(--fill); font: 450 13px/1 var(--font-sans); }
+#tab-logs .logs-toolbar select.filter-input { padding-right: 28px; }
+#tab-logs .logs-toolbar .btn-secondary { width: 32px; height: 32px; min-height: 0; padding: 0; justify-content: center; background: none; color: var(--text-dim); }
+#tab-logs .logs-toolbar .btn-secondary:hover { background: var(--fill); color: var(--text); }
+#tab-logs .logs-src { min-width: 160px; max-width: 260px; }
+#tab-logs .logs-search { min-width: 0; width: 130px; }
+#tab-logs .logs-filter { min-width: 0; width: 104px; }
 #tab-logs .logs-prio { width: auto; }
-#tab-logs .logs-sep { width: 1px; height: 20px; background: var(--border); margin: 0 4px; flex-shrink: 0; }
+#tab-logs .logs-sep { width: 1px; height: 18px; background: var(--border); margin: 0 2px; flex-shrink: 0; }
 #tab-logs .logs-count { color: var(--text-faint); font-size: 0.76rem; font-family: var(--font-mono); min-width: 34px; }
-#tab-logs .logs-toggle-on { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+#tab-logs .logs-toolbar .logs-toggle-on { color: var(--accent); background: var(--accent-soft); }
 #tab-logs .hidden { display: none !important; }
 #logs-pane { flex: 1; min-height: 0; background: var(--bg-canvas, #0b0e14); padding: 6px; }
 #logs-pane .xterm { height: 100%; }

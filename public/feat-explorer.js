@@ -142,8 +142,7 @@
       btn.setAttribute('aria-label', 'Mostrar u ocultar el panel de navegación');
       btn.setAttribute('aria-controls', 'fm-nav');
       btn.innerHTML = icon('panel-left');
-      top.prepend(btn);
-      refreshIcons(top);
+      top.querySelector('.lib-bar').prepend(btn);
     }
   }
 
@@ -455,7 +454,7 @@
     const rows = cloud.providers.map((p) => item({
       key: 'cloud:' + p.id, href: url('files', { source: p.id, location: 'account', cloudPath: '' }), icon: 'cloud', label: p.name, current: here.mode === 'cloud' && here.source === p.id,
       attrs: ` data-nav-provider="${esc(p.id)}"`,
-    }).replace('<span class="fm-nav-ic"><i data-lucide="cloud" class="lucide-icon"></i></span>', `<span class="fm-nav-ic">${window.AxonConnections?.logo?.(p.id) || icon('cloud')}</span>`));
+    }).replace(`<span class="fm-nav-ic">${icon('cloud')}</span>`, `<span class="fm-nav-ic">${window.AxonConnections?.logo?.(p.id) || icon('cloud')}</span>`));
     rows.push(item({ key: 'cloud:manage', href: '/configuracion?section=connections', icon: 'plug', label: cloud.providers.length ? 'Administrar conexiones' : 'Conectar una nube…' }));
     return section('cloud', 'Nube', rows.join(''), { fallbackOpen: true });
   }
@@ -470,12 +469,15 @@
     ].join(''), { fallbackOpen: true });
   }
 
+  let painted = '';
   function render() {
     const focusKey = document.activeElement?.closest?.('[data-nav-key]')?.dataset.navKey;
     const hadFocus = nav.contains(document.activeElement);
     const scroll = nav.scrollTop;
     const here = where();
-    nav.innerHTML = [quickAccess(here), pcSection(here), librarySection(here), tagsSection(here), cloudSection(here), systemSection()].join('');
+    const html = [quickAccess(here), pcSection(here), librarySection(here), tagsSection(here), cloudSection(here), systemSection()].join('');
+    if (html === painted) { if (pcActive) renderPc(); return; }
+    painted = html; nav.innerHTML = html;
     refreshIcons(nav);
     nav.scrollTop = scroll;
     if (pcActive) renderPc();
@@ -761,8 +763,9 @@
     setNav(mobile.matches ? false : !prefs.hidden, { persist: false });
     setMode(window.AxonNavigation?.current?.section === 'library' ? 'library' : 'files');
     render();
-    // Library counts and collections load quietly once the page is idle.
-    (window.requestIdleCallback || ((fn) => setTimeout(fn, 1200)))(() => { window.AxonLibrary?.ensureLoaded?.().catch(() => {}); });
+    // Library counts and collections belong to this section: other pages don't pay for them.
+    const wake = () => (window.requestIdleCallback || ((fn) => setTimeout(fn, 300)))(() => { window.AxonLibrary?.ensureLoaded?.().catch(() => {}); });
+    if (sec.classList.contains('active')) wake(); else new MutationObserver((_, watch) => { if (sec.classList.contains('active')) { watch.disconnect(); wake(); } }).observe(sec, { attributeFilter: ['class'] });
   }
   async function bootstrapPaths() {
     try {
@@ -773,9 +776,7 @@
     scheduleRender();
     void reveal();
   }
-  // Wait for sign-in: boot runs while the login screen may still be showing.
-  if (document.querySelector('#main-screen:not(.hidden)')) void bootstrapPaths();
-  else document.addEventListener('axon:authenticated', () => void bootstrapPaths(), { once: true });
+  window.AxonWhen(['files', 'library'], () => void bootstrapPaths());
   window.addEventListener('axon:files-location', () => { if (!fallbackHome && !FL.home) void bootstrapPaths(); }, { once: true });
 
   window.AxonExplorer = { toggleNav, setNav, refresh: scheduleRender, reveal, showPc, hidePc, get pcActive() { return pcActive; }, get mode() { return mode; } };

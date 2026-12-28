@@ -50,7 +50,7 @@
     const sec = $('#tab-terminal');
     sec.innerHTML = `
       <div class="tx-bar" role="toolbar" aria-label="Terminal">
-        <div class="tx-tabs" role="tablist" aria-label="Pestañas de terminal"></div>
+        <div class="tx-tabs" role="group" aria-label="Pestañas de terminal"></div>
         <button class="tx-icon" data-act="new" title="Nueva pestaña (Ctrl+Shift+T)" aria-label="Nueva pestaña">${icon('plus')}</button>
         <div class="tx-actions">
           <button class="tx-icon" data-act="split-right" title="Dividir a la derecha (Ctrl+Shift+D)" aria-label="Dividir a la derecha">${icon('columns-2')}</button>
@@ -265,7 +265,7 @@
   function makeTab(opts = {}) {
     const tab = { id: opts.id || 't-' + uid(), custom: opts.custom || '', layout: opts.layout || 'row', panes: [], focus: null, unread: false };
     tab.page = document.createElement('div'); tab.page.className = 'tx-page'; tab.page.dataset.layout = tab.layout;
-    tab.btn = document.createElement('div'); tab.btn.className = 'tx-tab'; tab.btn.setAttribute('role', 'tab');
+    tab.btn = document.createElement('div'); tab.btn.className = 'tx-tab';
     tab.btn.innerHTML = `<button type="button" class="tx-tab-main"><span class="tx-dot" aria-hidden="true"></span><span class="tx-tab-label"></span></button><button type="button" class="tx-tab-x" aria-label="Cerrar pestaña">${icon('x')}</button>`;
     tab.btn.querySelector('.tx-tab-main').addEventListener('click', () => activate(tab));
     tab.btn.querySelector('.tx-tab-main').addEventListener('dblclick', () => rename(tab));
@@ -311,7 +311,7 @@
     for (const t of tabs) {
       const on = t === tab;
       t.page.classList.toggle('active', on); t.btn.classList.toggle('active', on);
-      t.btn.setAttribute('aria-selected', String(on));
+      t.btn.querySelector('.tx-tab-main').setAttribute('aria-current', String(on));
     }
     tab.unread = false; paintTab(tab);
     tab.btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });

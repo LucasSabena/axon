@@ -25,6 +25,7 @@ async function connect(){
   const password=st?.vncPassword||null;
   const mine=rfb=new RFB(screen,`${proto}://${location.host}/p/6117/`,password?{credentials:{password}}:undefined);
   mine.scaleViewport=true;mine.background='#181818';
+  if(!isDirectClient()){mine.qualityLevel=4;mine.compressionLevel=6;}
   // Resizing the server's real monitor would disrupt local use; only the
   // dedicated Xvfb session accepts client-driven resolution changes.
   mine.resizeSession=!mirror;

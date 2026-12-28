@@ -4,7 +4,7 @@ const {chromium}=createRequire(process.env.AXON_QA_PLAYWRIGHT_ENTRY || require.r
 const {default:AxeBuilder}=createRequire(import.meta.url)('@axe-core/playwright');
 const base=process.env.AXON_MENU_QA_BASE||'http://127.0.0.1:3459';
 const production=base.startsWith('https:');
-const out='docs/account-menu-fix-2026-10-05';await mkdir(out,{recursive:true});
+const out=process.env.AXON_QA_OUTPUT||'docs/account-menu-fix-2026-10-05';await mkdir(out,{recursive:true});
 const browser=await chromium.launch({channel:'chrome',headless:true});
 const findings:any[]=[],errors:string[]=[];
 try{

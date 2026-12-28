@@ -85,6 +85,8 @@
 }
 .agent-ic .brand-svg { width: 22px; height: 22px; }
 .agent-ic svg { width: 18px; height: 18px; }
+/* Logos blancos (OpenAI, OpenCode, Windsurf): en modo claro se invierten para que se vean. */
+html[data-color-mode=light] .brand-svg:is([src*="openai"], [src*="codex"], [src*="opencode"], [src*="windsurf"]) { filter: invert(1) hue-rotate(180deg); }
 .agent-ic-lg { width: 40px; height: 40px; }
 .agent-ic-lg .brand-svg { width: 34px; height: 34px; }
 .agent-ic-lg svg { width: 28px; height: 28px; }

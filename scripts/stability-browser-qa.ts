@@ -27,7 +27,9 @@ try {
   }
   page = await context.newPage();
   page.on('pageerror',(e:Error)=>errors.push(e.stack || e.message));
-  page.on('response',r=>{if(r.url().startsWith(origin+'/api/') && r.status()>=400)apiErrors.push({url:new URL(r.url()).pathname,status:r.status()});});
+  // The isolated server never reaches the host browser: that 403 is the fixture working.
+  const blockedByFixture = (r: any) => new URL(origin).hostname === '127.0.0.1' && r.status() === 403 && new URL(r.url()).pathname === '/api/browser/info';
+  page.on('response',r=>{if(r.url().startsWith(origin+'/api/') && r.status()>=400 && !blockedByFixture(r))apiErrors.push({url:new URL(r.url()).pathname,status:r.status()});});
   // Keep an image pending after DOMContentLoaded. Before the fix the URL
   // says projects while the visible section stays ports, even after load.
   let release!:()=>void;
@@ -52,14 +54,16 @@ try {
   await page.waitForFunction(()=>Boolean(window['AxonPages']?.dashboard && window['AxonPages']?.logs && window['AxonPages']?.access));
   checks.push('Failed feature download retries without breaking dependent modules');
   await page.unrouteAll({behavior:'wait'});
+  // Biblioteca shares the Archivos panel: its section lives inside #tab-files.
+  const panel = (section: string) => 'tab-' + (section === 'library' ? 'files' : section);
   for (const [section,[pathname]] of Object.entries(SECTIONS)) {
     await page.goto(origin+pathname,{waitUntil:'domcontentloaded'});
     await page.waitForFunction(s=>window['AxonNavigation']?.ready && window['AxonNavigation'].current?.section===s,section,{timeout:30000});
-    if(await page.locator('.tab-content.active').getAttribute('id')!=='tab-'+section)throw new Error('Wrong section: '+section);
+    if(await page.locator('.tab-content.active').getAttribute('id')!==panel(section))throw new Error('Wrong section: '+section);
     if(section==='terminal'||section==='logs')await page.locator('.xterm').waitFor();
     await page.reload({waitUntil:'domcontentloaded'});
     await page.waitForFunction(s=>window['AxonNavigation']?.ready && window['AxonNavigation'].current?.section===s,section,{timeout:30000});
-    if(await page.locator('.tab-content.active').getAttribute('id')!=='tab-'+section)throw new Error('Wrong reload section: '+section);
+    if(await page.locator('.tab-content.active').getAttribute('id')!==panel(section))throw new Error('Wrong reload section: '+section);
     if(section==='terminal'||section==='logs')await page.locator('.xterm').waitFor();
     checks.push(section+': deep link and reload');
     console.log('PASS '+section);

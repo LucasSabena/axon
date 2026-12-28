@@ -23,6 +23,7 @@ import { recordEvent } from './events';
 import { notify } from './notify';
 import { playbackEncoding } from './media-playback';
 import { LibraryLiveWatch, libraryFileVersion } from './library-live';
+import { LibraryParts, readHave, syncLines } from './library-sync';
 import { scanRoot, type LibraryTree } from './library-scan';
 
 // ---------------------------------------------------------------------------
@@ -2252,6 +2253,25 @@ function publicItem(it: Item) {
   };
 }
 
+// What the browser needs to rebuild publicItem: the name is the end of the path,
+// and anything missing is 0.
+function wireItem(it: Item) {
+  const { n: _name, ...rest } = publicItem(it);
+  for (const flag of ['th', 'wv', 'nw', 'vw', 'bv', 'tr'] as const) if (!rest[flag]) delete (rest as Partial<typeof rest>)[flag];
+  return rest;
+}
+const libraryParts = new LibraryParts<Item>(() => items.values(), wireItem, () => rev);
+
+function libraryHeader(metadataRevision: number) {
+  return {
+    ok: true, home, roots: state.roots, directories: [...directories], uploadRoot: state.uploadRoot, shareBase: state.shareBase,
+    scannedAt, revision: rev, metadataRevision, scanning, metaPending, thumbsPending: hiQ.length + loQ.length + active, count: items.size,
+    collections: state.collections.map((col) => ({ id: col.id, name: col.name, created: col.created, ids: col.paths.map((p) => byPath.get(p)).filter(Boolean) })),
+    shares: state.shares.filter(shareAlive).length,
+    uploadLinks: state.uploadLinks.filter(uploadLinkAlive).length,
+  };
+}
+
 const zipTokens = new Map<string, { paths: string[]; name: string; exp: number }>();
 
 // ---------- Duplicates ----------
@@ -2406,26 +2426,23 @@ export function registerLibraryRoutes(app: Hono,transfers?:FileTransfers,catalog
     const favs = catalog?new Set(catalog.entries(c.get('user') as string,(await hostVolumes.snapshot()).volumes).filter(r=>r.available&&r.metadata.favorite).map(r=>r.path)):new Set(state.favorites);
     const list = [...items.values()];
     return c.json({
-      ok: true,
-      home,
-      roots: state.roots,
-      directories: [...directories],
-      uploadRoot: state.uploadRoot,
-      shareBase: state.shareBase,
-      scannedAt,
-      revision: rev,metadataRevision,
-      scanning,
-      metaPending,
-      thumbsPending: hiQ.length + loQ.length + active,
+      ...libraryHeader(metadataRevision),
       items: list.map(publicItem),
       favorites: list.filter((it) => favs.has(it.p)).map((it) => it.id),
-      collections: state.collections.map((col) => ({
-        id: col.id, name: col.name, created: col.created,
-        ids: col.paths.map((p) => byPath.get(p)).filter(Boolean),
-      })),
-      shares: state.shares.filter(shareAlive).length,
-      uploadLinks: state.uploadLinks.filter(uploadLinkAlive).length,
     });
+  });
+
+  // Same information in parts: the browser says which ones it already has and
+  // receives only the ones that changed, one JSON document per line.
+  app.post('/api/library/sync', async (c) => {
+    await ensureReady();
+    if (catalog) await catalog.migrateFavorites(c.get('user') as string, state.favorites);
+    const body = await c.req.json<{ have?: unknown; folders?: unknown }>().catch(() => ({} as { have?: unknown; folders?: unknown }));
+    const { revision, parts } = await libraryParts.current();
+    const { directories: folders, ...rest } = libraryHeader(catalog?.revision(c.get('user') as string) || 0);
+    const foldersVersion = Bun.hash(folders.join('\n')).toString(36);
+    const header = { ...rest, revision, foldersVersion, ...(body?.folders === foldersVersion ? {} : { directories: folders }) };
+    return c.body([...syncLines(header, parts, readHave(body?.have))].join(''), 200, { 'Content-Type': 'application/vnd.axon.library+json; charset=utf-8', 'Cache-Control': 'private, no-store' });
   });
 
   // Resolve a host path to its library item — used by the file manager to

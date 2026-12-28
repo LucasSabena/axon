@@ -106,6 +106,25 @@
     });
     document.body.classList.toggle('has-dialog', stack.length > 0);
   }
+  // Sólo los formularios marcados con data-credentials son de usuario y contraseña.
+  // Al resto de los campos (buscadores, puertos, nombres, claves de API) se les pide
+  // al navegador y a los gestores de contraseñas que no los completen.
+  const fields = ['checkbox', 'radio', 'hidden', 'file', 'range', 'color'].reduce((sel, type) => `${sel}:not([type=${type}])`, 'input') + ',textarea';
+  const ignore = { 'data-bwignore': 'true', 'data-1p-ignore': 'true', 'data-lpignore': 'true', 'data-protonpass-ignore': 'true', 'data-form-type': 'other' };
+  function guardField(field) {
+    const declared = field.getAttribute('autocomplete');
+    if ((declared && declared !== 'off' && declared !== 'new-password') || field.closest('[data-credentials]')) return;
+    field.setAttribute('autocomplete', field.type === 'password' ? 'new-password' : 'off');
+    for (const name in ignore) field.setAttribute(name, ignore[name]);
+  }
+  document.querySelectorAll(fields).forEach(guardField);
+  new MutationObserver(records => {
+    for (const { addedNodes } of records) for (const node of addedNodes) {
+      if (node.nodeType !== 1) continue;
+      if (node.matches(fields)) guardField(node);
+      else if (node.firstElementChild) node.querySelectorAll(fields).forEach(guardField);
+    }
+  }).observe(document.body, { subtree: true, childList: true });
   const observer = new MutationObserver(records => {
     const relevant = records.some(r => states.has(r.target) || r.target.closest?.('.modal') || [...r.addedNodes].some(n=>n.nodeType===1 && (n.matches?.('.modal') || n.querySelector?.('.modal'))) || [...r.removedNodes].some(n=>n.nodeType===1 && (states.has(n) || n.querySelector?.('.modal'))));
     if (!relevant) return;

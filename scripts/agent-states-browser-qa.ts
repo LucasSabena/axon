@@ -33,12 +33,15 @@ try {
   if (!absent.ok() || !(await absent.text()).includes('<svg')) throw new Error('Missing host icon has no portable fallback');
   const protectedPath = await context.request.get(origin + '/api/icons/' + encodeURIComponent('/etc/passwd'));
   if (protectedPath.status() !== 404) throw new Error('Protected path became an icon lookup');
+  // Missing agents live in the collapsed "Otros" group: keep it open, as a
+  // user who expanded it once would find it.
+  await page.evaluate(() => localStorage.setItem('axon:ia:rail:v1', JSON.stringify({ others: true })));
   await page.goto(origin + '/agentes');
   await page.waitForFunction(() => (window as any).AxonNavigation?.ready);
   const missing = page.locator('.agent-row.agent-off[data-id=codex]');
   const residual = page.locator('.agent-row.agent-resid[data-id=claude]');
   await missing.getByText('no detectado', { exact: true }).waitFor();
-  await residual.getByText('residual', { exact: true }).waitFor();
+  await residual.getByText('solo config (desinstalado?)', { exact: true }).waitFor();
   await page.locator('.agent-row[data-id=opencode]').getByText('2 skills', { exact: true }).waitFor();
   for (const theme of ['axon', 'paper']) {
     await page.evaluate(t => { (window as any).AxonThemes.setMode(t === 'axon' ? 'dark' : 'light'); (window as any).setTheme(t); }, theme);

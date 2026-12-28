@@ -24,7 +24,7 @@ export function registerQaBoundary(app:Hono,root:string|null){
    const fixtureTrash=/^\/api\/storage\/trash\/(restore|migration-plans(?:\/[^/]+\/(?:execute|recover))?)$/.test(p);
    const fixtureCatalog=p==='/api/file-catalog'||p==='/api/fans'||p==='/api/usb';
    const fixtureSessions=/^\/api\/sessions\/(revoke-others|[^/]+(?:\/revoke)?)$/.test(p);
-   const fixtureLibrary=/^\/api\/library\/(favorite|shares|collections|rescan|settings|resolve|upload-links(?:\/cleanup|\/[^/]+)?|upload(?:\/init|\/[^/]+(?:\/finish)?)?)$/.test(p);
+   const fixtureLibrary=/^\/api\/library\/(favorite|shares|collections|rescan|sync|settings|resolve|upload-links(?:\/cleanup|\/[^/]+)?|upload(?:\/init|\/[^/]+(?:\/finish)?)?)$/.test(p);
    // Upload-only folder links write into a folder under the owned QA fixture.
    const fixtureUploadLink=/^\/u\/[^/]+\/(?:unlock|up(?:\/init|\/[^/]+(?:\/finish)?)?)$/.test(p);
    // Conversion only stages root-validated fixture bytes in a private cache.

@@ -210,15 +210,12 @@ async function start() {
   history.replaceState({ axon: state }, '', route.url);
   await apply(state);
   // Avatar + menú de cuenta reflejan el usuario real (era una "A" fija).
-  try {
-    const me = await api('/api/me');
-    const name = typeof me?.username === 'string' && me.username;
-    if (name) {
-      const avatar = document.querySelector('.account-avatar');
-      if (avatar) avatar.textContent = name[0].toUpperCase();
-      document.querySelector('.account-trigger')?.setAttribute('aria-label', `Cuenta de ${name}`);
-    }
-  } catch { /* api ausente o sesión corta — queda la letra por defecto */ }
+  const name = window.AxonUser;
+  if (name) {
+    document.querySelector('.account-avatar').textContent = name[0].toUpperCase();
+    document.querySelector('.account-name').textContent = name;
+    document.querySelector('.account-trigger').setAttribute('aria-label', `Cuenta de ${name}`);
+  }
 }
 
 window.AxonNavigation = { go, update, close, checkpoint, url: routeUrl, sections: SECTIONS,

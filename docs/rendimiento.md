@@ -1,4 +1,4 @@
-# Rendimiento: comandos del host, Biblioteca y Programas
+# Rendimiento
 
 ## Comandos del host
 
@@ -35,3 +35,27 @@ Cada escaneo deja una línea en `docker logs axon`:
 - **Una sola consulta a `dpkg`** (`package_owners`) para todas las herramientas integradas: cada consulta recorre la base completa, así que cuesta lo mismo por un archivo que por veinte.
 
 Con 2.862 instalaciones, la lectura completa pasó de unos 3,2 s a 0,6 s en el host, con el mismo resultado. La lista de carpetas dura lo que dura la lectura: un icono recién instalado aparece en la siguiente.
+
+## Biblioteca en el navegador
+
+La lista completa (77.000 archivos) pesa unos 2,3 MB comprimida. Antes se bajaba y se procesaba entera en cada visita, incluso para mostrar otra pantalla.
+
+- **Sincronización por partes** (`src/library-sync.ts`, `public/library-store.js`). El índice se reparte en 512 partes con una firma cada una. El navegador guarda su copia (IndexedDB), manda sus firmas a `POST /api/library/sync` y recibe sólo las partes que cambiaron. Sin cambios son 258 bytes. La copia se borra al cerrar sesión.
+- **Es una lectura, aunque sea `POST`** (las firmas no entran en una URL). `isReadOnlyPost` en `src/platform/audit.ts` la deja fuera del Historial y evita que dispare una lectura de discos. Si agregás otra consulta así, sumala ahí.
+- **Sólo se dibuja lo que se ve** (`public/library-grid.js`). La posición de cada mes se calcula con aritmética, sin medir el DOM. En un desplazamiento rápido las miniaturas se piden recién al frenar.
+- **La preparación se reparte en turnos** para no trabar la página.
+
+## Arranque
+
+- **Los archivos del panel no se vuelven a pedir** (`src/static-cache.ts`): los que llevan `?v=` con la firma correcta se guardan para siempre en el navegador; una firma vieja o inventada no se guarda.
+- **El service worker no toca lo versionado** (`public/sw.js`). Antes pedía todo el código sin usar la copia del navegador: cada visita bajaba 662 KB en 143 pedidos; ahora, 28 KB en 26. Sólo se ocupa de la pantalla sin conexión y de lo que no lleva `?v=`.
+- **La primera visita no se recarga sola.** El service worker toma el control apenas se instala; la página sólo se recarga si ya la controlaba uno anterior, o si aceptaste el aviso de versión nueva. Antes borraba lo que estabas escribiendo en el ingreso.
+- **Las piezas bajan en paralelo** con la confirmación de la sesión, o mientras se escribe la contraseña (`AxonAssets.warm`).
+- **Cada pantalla pide lo suyo.** Lo que necesita una sola sección va dentro de `AxonWhen(['files'], () => …)`, que corre la primera vez que se abre. No agregues consultas a `axon:authenticated` si no son para todas.
+- **Los discos se consultan sólo donde se muestran** (`inUse` en `public/host-storage.js`).
+
+## Terminal y logs en vivo
+
+`src/socket-pump.ts` lleva la salida de un proceso al navegador al ritmo en que éste la lee. En Bun, `send()` devuelve `-1` cuando el mensaje quedó en cola y la conexión todavía no lo despachó: **no se perdió nada**. La versión anterior lo tomaba como un error y dejaba de leer, así que la terminal se congelaba con salidas largas sobre una conexión lenta. Ahora espera el evento `drain` y sigue.
+
+Los mensajes de 1 KB o más viajan comprimidos; el eco de una tecla, no.

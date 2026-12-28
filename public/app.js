@@ -11,11 +11,25 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 
 // ---------- Lucide icons (vendored, optional) ----------
 
-const icon = (name, cls = '') => `<i data-lucide="${esc(name)}" class="lucide-icon${cls ? ' ' + cls : ''}"></i>`;
+// Finished SVG from the start: a list with hundreds of icons needs no second pass.
+// An unknown name keeps the placeholder that createIcons already knows how to skip.
+const iconShapes = new Map();
+const icon = (name, cls = '') => {
+  let shape = iconShapes.get(name);
+  if (shape === undefined) {
+    const node = window.lucide?.icons?.[String(name).replace(/(\w)(\w*)(_|-|\s*)/g, (_, a, b) => a.toUpperCase() + b.toLowerCase())];
+    shape = node ? node.map(([tag, attrs]) => `<${tag} ${Object.entries(attrs).map(([k, v]) => `${k}="${esc(v)}"`).join(' ')}></${tag}>`).join('') : null;
+    if (window.lucide) iconShapes.set(name, shape);
+  }
+  const names = `lucide-icon${cls ? ' ' + cls : ''}`;
+  if (!shape) return `<i data-lucide="${esc(name)}" class="${names}"></i>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" data-lucide="${esc(name)}" aria-hidden="true" class="lucide lucide-${esc(name)} ${names}">${shape}</svg>`;
+};
 const refreshIcons = (root = document) => {
   // Lucide retains data-lucide on rendered SVGs. Only convert placeholders;
   // polling one panel must not reconstruct every icon in the application.
-  try { window.lucide?.createIcons({root:{querySelectorAll:selector=>Array.from(root.querySelectorAll(selector)).filter(el=>el.localName!=='svg')}}); } catch { /* icons are decorative */ }
+  const pending = root.querySelectorAll('[data-lucide]:not(svg)');
+  if (pending.length) try { window.lucide?.createIcons({root:{querySelectorAll:()=>[...pending]}}); } catch { /* icons are decorative */ }
   for (const button of root.querySelectorAll('button[title]:not([aria-label])')) if (!button.textContent.trim()) button.setAttribute('aria-label', button.title);
 };
 const isLucideName = (s) => /^[a-z0-9]+(-[a-z0-9]+)*$/.test(s || '');
@@ -116,11 +130,17 @@ $('#login-back').addEventListener('click', () => {
 });
 async function initAuth(attempt = 0) {
   clearTimeout(bootRetryTimer);
+  // Las piezas bajan mientras se confirma la sesión (o mientras se escribe la contraseña).
+  void axonDomReady.then(() => AxonAssets.warm());
   try {
     const me = await api('/api/me');
     await axonDomReady;
     setLoginSecondFactor(null);
     if (me.authenticated) {
+      window.AxonUser = me.username;
+      // Los formularios de clave le dicen al gestor de contraseñas de qué cuenta son.
+      document.querySelectorAll('[data-account-user]').forEach((field) => { field.value = me.username; });
+      window.AxonCapabilities = me.capabilities || [];
       await AxonAssets.features();
       if (bootDone) return;
       bootDone = true;
@@ -205,6 +225,7 @@ $('#login-form').addEventListener('submit', async (e) => {
 
 $('#logout-btn').addEventListener('click', async () => {
   await api('/api/logout', { method: 'POST' }).catch(() => {});
+  await Promise.race([window.AxonLibraryStore?.clear(), new Promise((resolve) => setTimeout(resolve, 1500))]);
   location.reload();
 });
 
@@ -227,8 +248,15 @@ function activateAxonSection(tab, load = true) {
   if (activeTabName === 'navegador' && tab !== 'navegador') unloadBrowser();
   activeTabName = host;
   if (load) loaders[host]?.();
+  openedSection = tab;
+  for (let i = firstOpen.length - 1; i >= 0; i--) if (firstOpen[i].sections.includes(tab)) firstOpen.splice(i, 1)[0].run();
   document.dispatchEvent(new CustomEvent('axon:section', { detail: tab }));
 }
+// Corre una sola vez, cuando se abre por primera vez alguna de esas secciones:
+// lo que una pantalla necesita no se le cobra a las demás.
+let openedSection = null;
+const firstOpen = [];
+window.AxonWhen = (sections, run) => { if (sections.includes(openedSection)) run(); else firstOpen.push({ sections, run }); };
 window.activateAxonSection = activateAxonSection;
 $$('.tab-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -239,51 +267,10 @@ $$('.tab-btn').forEach((btn) => {
 // ---------- Header stats ----------
 
 let serverHosts = [];
-const sparkHist = { cpu: [], ram: [] };
-const SPARK_MAX = 48;
 
-function drawSpark(id, values) {
-  const cv = document.getElementById(id);
-  if (!cv) return;
-  const ctx = cv.getContext('2d');
-  const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#5e6ad2';
-  const w = cv.width, h = cv.height;
-  ctx.clearRect(0, 0, w, h);
-  if (values.length < 2) return;
-  const max = Math.max(10, ...values);
-  ctx.beginPath();
-  values.forEach((v, i) => {
-    const x = (i / (values.length - 1)) * w;
-    const y = h - 2 - (v / max) * (h - 4);
-    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
-  });
-  ctx.strokeStyle = accent;
-  ctx.lineWidth = 1.4;
-  ctx.stroke();
-  // soft fill under the line
-  ctx.lineTo(w, h); ctx.lineTo(0, h); ctx.closePath();
-  ctx.globalAlpha = 0.12; ctx.fillStyle = accent; ctx.fill();
-  ctx.globalAlpha = 1;
-}
-
-function pushSpark(key, v) {
-  sparkHist[key].push(v);
-  if (sparkHist[key].length > SPARK_MAX) sparkHist[key].shift();
-}
-
+// Direcciones del servidor, para los links de red de Puertos.
 async function loadStats() {
-  try {
-    const { stats } = await api('/api/stats');
-    serverHosts = stats.hosts || [];
-    $('#stat-cpu').textContent = `${stats.cpuPercent}%`;
-    $('#stat-ram').textContent = `${stats.memoryPercent}%`;
-    $('#stat-disk').textContent = `${stats.diskPercent}%`;
-    $('#stat-load').textContent = stats.loadAverage.map((v) => v.toFixed(2)).join(' ') || '-';
-    pushSpark('cpu', stats.cpuPercent);
-    pushSpark('ram', stats.memoryPercent);
-    drawSpark('spark-cpu', sparkHist.cpu);
-    drawSpark('spark-ram', sparkHist.ram);
-  } catch { /* header stats are best-effort */ }
+  try { serverHosts = (await api('/api/stats')).stats.hosts || []; } catch { /* sin red: quedan las últimas */ }
 }
 
 function bestNetworkHost() {
@@ -332,7 +319,7 @@ const CATEGORY_BADGE = {
   service: ['Servicio', 'badge-docker'],
   docker: ['Docker', 'badge-docker'],
   system: ['Sistema', 'badge-other'],
-  unknown: ['?', 'badge-other'],
+  unknown: ['Otro', 'badge-other'],
 };
 
 async function loadPorts() {
@@ -375,6 +362,11 @@ function remoteReachable(port, listeners) {
   return ls.some((l) => !isLoopbackAddr(l.address));
 }
 
+// Entrar por IP o localhost es la red de casa; por el dominio, internet. Los visores
+// de pantalla mandan cuadros más livianos en ese caso.
+function isDirectClient() {
+  return isLocalClient() || /^\d{1,3}(\.\d{1,3}){3}$/.test(location.hostname);
+}
 function isLocalClient() {
   return ['localhost', '127.0.0.1', '::1', '[::1]'].includes(location.hostname);
 }
@@ -382,7 +374,7 @@ function isLocalClient() {
 function portLinksHtml(port, listeners) {
   const dot = healthDotFor(port, listeners);
   const net = netHost();
-  const proxy = `<a class="link-proxy" href="/p/${port}/" target="_blank" rel="noopener noreferrer" title="Abrir :${port} a través del proxy (funciona incluso si el proceso solo escucha en 127.0.0.1)">${icon('route')} :${port}</a>`;
+  const proxy = `<a class="link-proxy" href="/p/${port}/" target="_blank" rel="noopener noreferrer" title="Abrir :${port} a través del proxy (funciona incluso si el proceso solo escucha en 127.0.0.1)">:${port}</a>`;
 
   // Remote client (laptop via Tailscale/domain): localhost links don't reach the
   // server — route everything through the built-in proxy, or direct host:port
@@ -395,12 +387,11 @@ function portLinksHtml(port, listeners) {
     return `<span class="port-links">${dot}${direct}${proxy}</span>`;
   }
 
-  const local = `${dot}<a class="link-local" href="http://localhost:${port}" target="_blank" rel="noopener noreferrer" title="Abrir localhost:${port}">localhost:${port}</a>`;
+  const local = `${dot}<a class="link-local" href="http://localhost:${port}" target="_blank" rel="noopener noreferrer" title="Abrir localhost:${port}">:${port}</a>`;
   let remote = '';
   if (net) {
-    remote = remoteReachable(port, listeners)
-      ? `<a class="link-network" href="http://${net}:${port}" target="_blank" rel="noopener noreferrer" title="Abrir ${esc(net)}:${port}">${esc(net)}:${port}</a>`
-      : `<span class="link-network link-dead" title="${esc(net)}:${port} no es accesible: este proceso solo escucha en loopback (usá --host o un dominio)">${esc(net)}:${port}</span>`;
+    // Sin enlace de red si el proceso sólo escucha en loopback: no abriría.
+    if (remoteReachable(port, listeners)) remote = `<a class="link-network" href="http://${net}:${port}" target="_blank" rel="noopener noreferrer" title="Abrir ${esc(net)}:${port} desde otro equipo de la red" aria-label="Abrir ${esc(net)}:${port}">${icon('wifi')}</a>`;
   }
   return `<span class="port-links">${local}${remote}</span>`;
 }
@@ -415,17 +406,15 @@ function processRow(p, isChild, groupRoot) {
   if (isChild) tr.className = 'project-child';
   if (hidden) tr.classList.add('port-hidden-row');
   if (isChild) tr.dataset.groupRoot = groupRoot || '';
-  const [catLabel, catClass] = CATEGORY_BADGE[p.identity.category] || CATEGORY_BADGE.unknown;
+  const [catLabel] = CATEGORY_BADGE[p.identity.category] || CATEGORY_BADGE.unknown;
   const shownPorts = hidden ? (p.ports || []) : visiblePorts(p);
   const portChips = shownPorts.map((port) => portLinksHtml(port, p.listeners)).join(' ');
   const frameworkBadge = p.identity.framework
     ? `<span class="badge badge-python">${esc(p.identity.framework)}</span>` : '';
   const renamedBadge = p.identity.customLabel
     ? `<span class="badge badge-other" title="Nombre original: ${esc(p.identity.originalLabel || '')}">${icon('pencil')} renombrado</span>` : '';
-  const hiddenBadge = hidden
-    ? `<span class="badge badge-hidden">${icon('eye-off')} oculto</span>` : '';
-  const unitBadge = p.identity.unit
-    ? `<span class="badge badge-other" title="Administrado por ${esc(p.identity.unit)}">${icon('refresh-ccw')} systemd</span>` : '';
+  const meta = [hidden ? 'Oculto' : '', catLabel, p.identity.unit ? 'systemd' : '', p.name === p.user ? p.name : `${p.name} · ${p.user}`].filter(Boolean);
+  const metaTitle = [p.identity.unit ? `Administrado por ${p.identity.unit}` : '', p.cmd].filter(Boolean).join('\n');
   const domainLink = domainLinksHtml(p.domains || (p.domain ? [p.domain] : []));
   const folderCell = p.identity.projectRoot || p.cwd || '-';
   const portList = (p.ports || []).join(',');
@@ -453,9 +442,8 @@ function processRow(p, isChild, groupRoot) {
   tr.innerHTML = `
     <td class="icon-cell">${icon(lucideName(p.identity.icon, CATEGORY_ICON[p.identity.category] || 'box'))}</td>
     <td>
-      <strong class="proc-label" title="${esc(p.identity.label)}">${esc(p.identity.label)}</strong> ${frameworkBadge} ${renamedBadge} ${hiddenBadge}<br>
-      <span class="badge ${catClass}">${catLabel}</span> ${unitBadge}
-      <span class="cmd-cell" style="display:block;max-width:340px" title="${esc(p.cmd)}">${esc(p.name)} · ${esc(p.user)}</span>
+      <strong class="proc-label" title="${esc(p.identity.label)}">${esc(p.identity.label)}</strong> ${frameworkBadge} ${renamedBadge}
+      <span class="row-note" title="${esc(metaTitle)}">${esc(meta.join(' · '))}</span>
     </td>
     <td>${portChips || '<span class="listener-note">-</span>'} ${domainLink}</td>
     <td class="cmd-cell" title="${esc(folderCell)}">${esc(folderCell)}</td>
@@ -493,12 +481,12 @@ function projectHeaderRow(root, procs) {
   tr.dataset.root = root;
   tr.innerHTML = `
     <td class="icon-cell"><span class="group-caret">${icon('chevron-down')}</span></td>
-    <td><strong class="proc-label" title="${esc(label)}">${icon('folder-git-2')} ${esc(label)}</strong> ${framework ? `<span class="badge badge-python">${esc(framework)}</span>` : ''} ${renamedBadge} <span class="badge badge-node">Proyecto</span></td>
+    <td><strong class="proc-label" title="${esc(label)}">${esc(label)}</strong> ${framework ? `<span class="badge badge-python">${esc(framework)}</span>` : ''} ${renamedBadge}<span class="row-note">Proyecto · ${procs.length === 1 ? '1 proceso' : procs.length + ' procesos'}</span></td>
     <td>${allPorts.map((pt) => portLinksHtml(pt, allListeners)).join(' ') || '<span class="listener-note">-</span>'} ${domainLinksHtml(domains)}</td>
     <td class="cmd-cell folder-path" title="${esc(root)}">${esc(root)}</td>
-    <td>·</td>
-    <td>${ram ? `${Math.round(ram)} MB` : '-'}</td>
-    <td>${fmtUptime(up)}</td>
+    <td class="num"></td>
+    <td class="num">${ram ? `${Math.round(ram)} MB` : '-'}</td>
+    <td class="num">${fmtUptime(up)}</td>
     <td><div class="actions">
       <button class="btn-action act-copy" data-path="${esc(root)}" title="Copiar ruta">${icon('copy')}</button>
       ${editorBtn}
@@ -521,13 +509,12 @@ function hiddenGroupRow(root, procs) {
   tr.dataset.hiddenGroup = '1';
   tr.innerHTML = `
     <td class="icon-cell">${icon('eye-off')}</td>
-    <td><strong>${esc(label)}</strong> <span class="badge badge-hidden">oculto</span><br>
-      <span class="badge badge-node">Proyecto</span>
-      <span class="cmd-cell">${procs.length} proceso(s) · ${allPorts.length ? ':' + allPorts.join(', :') : 'sin puertos'}</span>
+    <td><strong>${esc(label)}</strong>
+      <span class="row-note">Oculto · Proyecto · ${procs.length === 1 ? '1 proceso' : procs.length + ' procesos'}</span>
     </td>
     <td>${allPorts.map((pt) => portLinksHtml(pt, allListeners)).join(' ') || '<span class="listener-note">-</span>'}</td>
     <td class="cmd-cell folder-path" title="${esc(root)}">${esc(root)}</td>
-    <td class="num">·</td>
+    <td class="num"></td>
     <td class="num">${ram ? `${Math.round(ram)} MB` : '-'}</td>
     <td class="num">-</td>
     <td><div class="actions"><button class="btn-action act-show-group" data-root="${esc(root)}" title="Volver a mostrar el proyecto en Puertos">${icon('eye')} Mostrar</button></div></td>`;
@@ -1066,15 +1053,15 @@ function renderProjects(projects) {
     tr.innerHTML = `
       <td><a class="project-hub-link" href="/proyectos?id=${encodeURIComponent(p.id)}"><strong>${esc(p.name)}</strong></a>${p.framework ? ` <span class="badge badge-python">${esc(p.framework)}</span>` : ''}</td>
       <td><span class="badge ${TYPE_BADGE[p.type] || 'badge-other'}">${esc(p.type)}</span></td>
-      <td><span class="badge ${running ? 'badge-status-running' : 'badge-status-stopped'}">${running ? `corriendo · pid ${p.running.pid}` : 'detenido'}</span></td>
+      <td><span class="badge ${running ? 'badge-status-running' : 'badge-status-stopped'}">${running ? `Corriendo · pid ${p.running.pid}` : 'Detenido'}</span></td>
       <td>${ports} ${domainLinksHtml(p.domains)}</td>
       <td class="cmd-cell" title="${esc(p.cwd)}">${esc(p.cwd)}</td>
       <td><div class="actions">
         ${running
-          ? `<button class="btn-danger pj-stop" data-id="${esc(p.id)}">${icon('square')} Parar</button>`
-          : `<button class="btn-action pj-start" data-id="${esc(p.id)}">${icon('play')} Iniciar</button>`}
-        ${!running && (p.type === 'node' || p.type === 'bun' || p.type === 'python') ? `<button class="btn-action pj-install" data-id="${esc(p.id)}">${icon('package-plus')} Deps</button>` : ''}
-        <button class="btn-secondary pj-logs" data-id="${esc(p.id)}">${icon('file-text')} Logs</button>
+          ? `<button class="btn-danger pj-stop" data-id="${esc(p.id)}" title="Parar">${icon('square')} Parar</button>`
+          : `<button class="btn-action pj-start" data-id="${esc(p.id)}" title="Iniciar">${icon('play')} Iniciar</button>`}
+        ${!running && (p.type === 'node' || p.type === 'bun' || p.type === 'python') ? `<button class="btn-action pj-install" data-id="${esc(p.id)}" title="Instalar dependencias">${icon('package-plus')} Deps</button>` : ''}
+        <button class="btn-secondary pj-logs" data-id="${esc(p.id)}" title="Ver logs">${icon('file-text')} Logs</button>
         <button class="btn-secondary pj-edit" data-id="${esc(p.id)}" title="Editar">${icon('pencil')}</button>
       </div></td>`;
     tbody.appendChild(tr);
@@ -1268,6 +1255,16 @@ $('#project-edit-form').addEventListener('submit', async (e) => {
 // Puertos web típicos para elegir cuál publicar como dominio (ver dk-domain).
 const DOCKER_WEB_PORTS = [80, 443, 3000, 4200, 5000, 5173, 8000, 8080, 8081, 8443, 9000];
 
+// "Up 3 hours (healthy)" → "Activo · 3 horas"; el texto original queda en el título.
+function dockerStatus(ct) {
+  const text = String(ct.status || ''), unit = { second: 'segundo', minute: 'minuto', hour: 'hora', day: 'día', week: 'semana', month: 'mes', year: 'año' };
+  const span = text.replace(/\(.*?\)/g, '').replace(/^(Up|Exited|Restarting|Created|Paused)|ago|Less than|About/gi, '').trim()
+    .replace(/\ban?\b/i, '1').replace(/(second|minute|hour|day|week|month|year)s?/i, (_, u) => unit[u.toLowerCase()]);
+  const n = parseInt(span, 10), time = n > 1 ? (span.endsWith('mes') ? span + 'es' : span + 's') : span;
+  const state = { running: 'Activo', exited: 'Detenido', paused: 'En pausa', restarting: 'Reiniciando', created: 'Sin iniciar', dead: 'Con error' }[ct.state] || ct.state || '—';
+  return `${/unhealthy/i.test(text) ? 'Con problemas' : state}${time ? ` · ${time}` : ''}`;
+}
+
 async function loadDocker() {
   try {
     const { containers, daemonError } = await api('/api/docker');
@@ -1290,9 +1287,9 @@ async function loadDocker() {
         : esc(ct.ports || '-');
       const domainLink = ct.domain ? `<a class="domain-link" href="https://${esc(ct.domain.fullDomain)}" target="_blank" rel="noopener noreferrer">${icon('globe')} ${esc(ct.domain.subdomain)}</a>` : '';
       tr.innerHTML = `
-        <td><strong>${esc(ct.names)}</strong>${ct.composeProject ? ` <span class="listener-note">${esc(ct.composeProject)}</span>` : ''}</td>
-        <td class="cmd-cell">${esc(ct.image)}</td>
-        <td><span class="badge ${ct.state === 'running' ? 'badge-status-running' : 'badge-status-stopped'}">${esc(ct.status)}</span></td>
+        <td><strong>${esc(ct.names)}</strong>${ct.composeProject ? `<span class="row-note">${esc(ct.composeProject)}</span>` : ''}</td>
+        <td class="cmd-cell" title="${esc(ct.image)}">${esc(ct.image)}</td>
+        <td><span class="badge ${ct.state === 'running' ? 'badge-status-running' : 'badge-status-stopped'}" title="${esc(ct.status)}">${esc(dockerStatus(ct))}</span></td>
         <td>${ports} ${domainLink}</td>
         <td><div class="actions">
           ${ct.state === 'running'
@@ -1301,9 +1298,9 @@ async function loadDocker() {
           ${ct.state === 'running'
             ? `<button class="btn-secondary dk-term" data-id="${ct.id}" data-name="${esc(ct.names)}" title="Terminal">${icon('terminal')}</button>`
             : ''}
-          <button class="btn-secondary dk-logs" data-id="${ct.id}" data-name="${esc(ct.names)}">${icon('file-text')} Logs</button>
-          <button class="btn-action dk-domain" data-id="${ct.id}" data-ports="${ct.publicPorts.join(',')}" data-name="${esc(ct.names)}">${icon('globe')} Dominio</button>
-          <button class="btn-danger dk-stop" data-id="${ct.id}">${icon('square')} Parar</button>
+          <button class="btn-secondary dk-logs" data-id="${ct.id}" data-name="${esc(ct.names)}" title="Ver logs">${icon('file-text')} Logs</button>
+          <button class="btn-action dk-domain" data-id="${ct.id}" data-ports="${ct.publicPorts.join(',')}" data-name="${esc(ct.names)}" title="Asignar un dominio">${icon('globe')} Dominio</button>
+          ${['exited', 'created', 'dead'].includes(ct.state) ? '' : `<button class="btn-danger dk-stop" data-id="${ct.id}" title="Parar">${icon('square')} Parar</button>`}
         </div></td>`;
       tbody.appendChild(tr);
     }
@@ -1377,9 +1374,9 @@ async function loadDomains() {
         <td class="cmd-cell">${esc(d.target)}</td>
         <td>${new Date(d.createdAt).toLocaleDateString()}</td>
         <td><div class="actions">
-          <button class="btn-action dm-analytics" data-id="${d.id}" data-domain="${esc(d.fullDomain)}">${icon('chart-no-axes-combined')} Estadísticas</button>
-          <button class="btn-action dm-edit" data-id="${d.id}" data-sub="${esc(d.subdomain)}">${icon('pencil')} Editar</button>
-          <button class="btn-danger dm-del" data-id="${d.id}">${icon('trash-2')} Eliminar</button>
+          <button class="btn-action dm-analytics" data-id="${d.id}" data-domain="${esc(d.fullDomain)}" title="Estadísticas">${icon('chart-no-axes-combined')} Estadísticas</button>
+          <button class="btn-action dm-edit" data-id="${d.id}" data-sub="${esc(d.subdomain)}" title="Editar">${icon('pencil')} Editar</button>
+          <button class="btn-danger dm-del" data-id="${d.id}" title="Eliminar">${icon('trash-2')} Eliminar</button>
         </div></td>`;
       tbody.appendChild(tr);
     }
@@ -1938,6 +1935,10 @@ $('#totp-password').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') { e.preventDefault(); $('#totp-confirm').click(); }
 });
 
+// Los diálogos de credenciales son formularios reales (así el navegador no mezcla
+// sus claves con el resto de los campos); el envío lo resuelve cada botón.
+for (const id of ['passkey-form', 'totp-form', 'password-form']) $('#' + id).addEventListener('submit', (e) => e.preventDefault());
+
 // ---------- Password change (local account — no recovery flow) ----------
 // The trigger button lives in the lazy-loaded settings pane — see
 // settings.js. Modal markup is static in index.html.
@@ -1977,12 +1978,7 @@ let scanIntervalMs = 5000;
 
 function bootMain() {
   document.dispatchEvent(new Event('axon:authenticated'));
-  loadStats(); // primer fetch: también puebla serverHosts para los links de red
-  // Stats del topbar: si #server-stats está oculto (móvil/legacy shell), no
-  // seguir polleando — el DOM no muestra nada igualmente.
-  setInterval(() => {
-    if (!document.hidden && !$('#main-screen').classList.contains('hidden') && $('#server-stats')?.offsetParent) loadStats();
-  }, 5000);
+  loadStats();
   scheduleSectionPoll();
 }
 function scheduleSectionPoll() {
@@ -2013,15 +2009,6 @@ function setTheme(t) {
   if (th) window.AxonThemes.setMode(th.mode);
   window.AxonThemes?.select(t);
 }
-document.addEventListener('axon:theme', () => {
-  drawSpark('spark-cpu', sparkHist.cpu); drawSpark('spark-ram', sparkHist.ram);
-});
-$('#sidebar-collapse').addEventListener('click', () => {
-  document.body.classList.toggle('sidebar-collapsed');
-  localStorage.setItem('pm-sidebar', document.body.classList.contains('sidebar-collapsed') ? '1' : '0');
-});
-if (localStorage.getItem('pm-sidebar') === '1') document.body.classList.add('sidebar-collapsed');
-
 $('#sidebar-settings').addEventListener('click', () => $('#settings-btn').click());
 
 function gotoTab(tab) {
@@ -2383,7 +2370,7 @@ const BROWSER_VIEWS = {
 };
 const browserUrl = (view) => {
   const port = BROWSER_VIEWS[view].port;
-  return `/p/${port}/?autoconnect=true&resize=scale&path=p/${port}/websockify`;
+  return `/p/${port}/?autoconnect=true&resize=scale&path=p/${port}/websockify${isDirectClient() ? '' : '&quality=4&compression=6'}`;
 };
 let browserView = 'server';
 let browserLoaded = false;

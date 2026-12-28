@@ -121,8 +121,10 @@
 
 .onb-note .lucide-icon { width: 15px; height: 15px; flex: none; }
 
-.password-field { position: relative; }
-.password-field .icon-btn {
+/* Acotado al asistente: el login tiene su propio botón y estas reglas lo corrían. */
+.onb-body .password-field { position: relative; margin-top: 6px; }
+.onb-body .password-field input { margin-top: 0; padding-right: 46px; }
+.onb-body .password-field .icon-btn {
   position: absolute;
   right: 6px;
   top: 50%;

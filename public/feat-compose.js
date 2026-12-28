@@ -76,21 +76,21 @@
       ? `<button class="btn-danger cp-supabase-stop" title="Detener el proyecto con Supabase CLI">${icon('square')} Detener stack</button>`
       : file && p.configFile
       ? `<button class="btn-primary btn-inline cp-edit" title="Editar el archivo compose">${icon('pencil')} Editar</button>
-         <button class="btn-secondary cp-preview" title="Renderizar config + estado">${icon('eye')} Preview</button>
-         <button class="btn-secondary cp-pull" title="docker compose pull">${icon('download')} Pull</button>
-         <button class="btn-secondary cp-up" title="docker compose up -d">${icon('play')} Up</button>
-         <button class="btn-danger cp-down" title="docker compose down">${icon('square')} Down</button>`
+         <button class="btn-secondary cp-preview" title="Renderizar config + estado">${icon('eye')} Vista previa</button>
+         <button class="btn-secondary cp-pull" title="Bajar las últimas imágenes (docker compose pull)">${icon('download')} Descargar</button>
+         <button class="btn-secondary cp-up" title="Levantar los servicios (docker compose up -d)">${icon('play')} Iniciar</button>
+         <button class="btn-danger cp-down" title="Bajar los servicios (docker compose down)">${icon('square')} Detener</button>`
       : p.source === 'containers'
         ? `<button class="btn-danger cp-project-stop" title="Detener todos los contenedores activos de este proyecto; conserva recursos">${icon('square')} Detener stack</button>`
       : '<span class="listener-note">Sin archivo de config Compose detectado</span>';
     const badge = running
       ? `<span class="badge badge-status-running">${running} activo${running === 1 ? '' : 's'}</span>`
       : p.source === 'disk'
-        ? '<span class="badge badge-other">dormido</span>'
+        ? '<span class="badge badge-other">sin iniciar</span>'
         : '';
     const memBadge = p.mem ? `<span class="badge badge-other" title="RAM total del stack">${icon('cpu')} ${esc(p.mem)}</span>` : '';
     const desc = p.note || p.description || '';
-    const descHtml = `<div class="cp-desc ${p.note ? 'cp-desc-note' : ''}" data-key="${esc(file)}" title="Click para editar la nota">${desc ? esc(desc) : '<span class="cp-desc-empty">+ agregar descripción…</span>'}</div>`;
+    const descHtml = `<div class="cp-desc ${p.note ? 'cp-desc-note' : ''}" data-key="${esc(file)}" title="Click para editar la nota">${desc ? esc(desc) : '<span class="cp-desc-empty">Agregar una descripción…</span>'}</div>`;
     return `
       <div class="cp-card" data-path="${esc(file)}">
         <div class="cp-head">

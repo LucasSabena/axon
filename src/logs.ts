@@ -1,3 +1,5 @@
+import type { ServerWebSocket } from 'bun';
+import { pumpToSocket } from './socket-pump';
 import { randomUUID } from 'crypto';
 import type { Hono } from 'hono';
 import { hostExec, hostSpawn, killHostProc, HOST_USER } from './host';
@@ -179,7 +181,7 @@ export function parseLogsSrc(raw: string): { ok: boolean; cmd?: string; error?: 
   return { ok: r.ok, cmd: r.cmd, error: r.error };
 }
 
-export function startLogsSocket(ws: { send: (d: string | ArrayBuffer) => unknown; data: LogsWsData }): void {
+export function startLogsSocket(ws: ServerWebSocket<LogsWsData>): void {
   const parsed = parseLogsSrcFull(ws.data?.src || '');
   if (!parsed.ok || !parsed.cmd) {
     try { ws.send(`\n[fuente inválida — ${parsed.error || 'src vacío'}]\n`); } catch { /* closed */ }
@@ -193,21 +195,8 @@ export function startLogsSocket(ws: { send: (d: string | ArrayBuffer) => unknown
   ws.data.marker = marker;
   const proc = hostSpawn(`export TERM=dumb ${marker}; exec ${parsed.cmd}`, { user: parsed.user });
   ws.data.proc = proc;
-  const pump = async (stream: ReadableStream<Uint8Array> | undefined) => {
-    if (!stream) return;
-    const reader = stream.getReader();
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        try {
-          ws.send(value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength) as ArrayBuffer);
-        } catch { break; }
-      }
-    } catch { /* closed */ }
-  };
-  pump(proc.stdout as ReadableStream<Uint8Array>);
-  pump(proc.stderr as ReadableStream<Uint8Array>);
+  void pumpToSocket(proc.stdout as ReadableStream<Uint8Array>, ws);
+  void pumpToSocket(proc.stderr as ReadableStream<Uint8Array>, ws);
   proc.exited.then((code: number) => {
     try { ws.send(`\n[log terminado — exit ${code}]\n`); } catch { /* closed */ }
   });

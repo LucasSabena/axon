@@ -96,6 +96,15 @@ describe('AXON platform isolation and evidence',() => {
       const diag = await (await call({jsonrpc:'2.0',id:5,method:'tools/call',params:{name:'axon_diagnose_project',arguments:{projectId:'demo'}}})).json();expect(diag.result.structuredContent.operationalCommandsRun).toBe(0);
     } finally {await f.close();}
   });
+  test('reading the library index by POST leaves no receipt',async() => {
+    const f = await fixture();try {
+      const app = new Hono();app.use('*',async(c,next) => {c.set('user','owner');await next();});app.use('*',auditMutations(f.store));
+      app.post('/api/library/sync',c => c.json({ok:true}));app.post('/api/library/rescan',c => c.json({ok:true}));
+      const before = f.store.audit().entries.length;
+      await app.request('/api/library/sync',{method:'POST'});expect(f.store.audit().entries).toHaveLength(before);
+      await app.request('/api/library/rescan',{method:'POST'});expect(f.store.audit().entries.length).toBeGreaterThan(before);
+    } finally {await f.close();}
+  });
   test('audit survives a new connection, paginates and captures actor/results without bodies or URL secrets',async() => {
     const f = await fixture();try {
       const app = new Hono();app.use('*',async(c,next) => {c.set('user','owner');await next();});app.use('*',auditMutations(f.store));

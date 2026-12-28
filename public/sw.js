@@ -1,9 +1,10 @@
-// Build-time stamp; only versioned vendor assets are cached per release.
-const CACHE = 'axon-ee360f00fd48';
+// Build-time stamp: a release changes it, which makes the browser install the new worker.
+const CACHE = 'axon-067fa5960115';
 
 // A new release stays "waiting" until the user accepts the reload bar —
 // swapping the shell mid-session could strand open edits and jobs.
 self.addEventListener('message', (e) => { if (e.data === 'axon:skip-waiting') self.skipWaiting(); });
+// Earlier versions kept their own copies of the assets; free that space.
 self.addEventListener('activate', (e) => e.waitUntil(
   caches.keys().then(keys => Promise.all(keys.filter(k => k.startsWith('axon-') && k !== CACHE).map(k => caches.delete(k)))).then(() => clients.claim())
 ));
@@ -34,13 +35,9 @@ self.addEventListener('fetch', (e) => {
     return;
   }
 
-  // Unversioned assets and app scripts always reach the running server.
-  if (/^[a-f0-9]{12}$/.test(u.searchParams.get('v') || '') && (u.pathname.startsWith('/vendor/') || u.pathname.startsWith('/icons/') || u.pathname.startsWith('/fonts/'))) {
-    e.respondWith(caches.open(CACHE).then(c => c.match(e.request).then(hit => hit || fetch(e.request).then(res => {
-      if (res.ok) e.waitUntil(c.put(e.request, res.clone()).catch(() => {}));
-      return res;
-    }))));
-    return;
-  }
+  // A versioned URL names exactly one content, so the browser's own cache answers it
+  // (the server only marks it as permanent when the fingerprint matches the file).
+  if (/^[a-f0-9]{12}$/.test(u.searchParams.get('v') || '')) return;
+  // Anything without a version always reaches the running server.
   e.respondWith(fetch(e.request, { cache: 'no-store' }));
 });
