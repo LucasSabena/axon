@@ -1,6 +1,6 @@
 {
   "name": "axon",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "Panel de control web self-hosted para administrar un servidor completo: puertos, proyectos, Docker, dominios y más",
   "license": "MIT",
   "author": "Lucas Sabena <01studiobinary@gmail.com>",
@@ -38,6 +38,7 @@
     "test:software": "python3 -m unittest discover -s src -p test_software_host.py",
     "test:installer": "python3 -m unittest discover -s deployment -p \"test_*.py\"",
     "qa:audit": "bun --no-env-file run scripts/audit-browser-qa.ts",
+    "qa:form-fields": "bun --no-env-file run scripts/form-fields-browser-qa.ts",
     "qa:full": "bun --no-env-file run scripts/qa-run.ts",
     "test:disks": "python3 -m unittest discover -s src/storage -p test_disks_host.py"
   },

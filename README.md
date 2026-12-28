@@ -108,6 +108,8 @@ La página **Backups** guía en cuatro pasos: qué proteger, en qué discos guar
 
 El host necesita **Restic** y Python; el panel indica si falta Restic. [Preparar el servidor](docs/installation.md#dependencias-para-backups). Copiar los archivos de un disco no crea una imagen arrancable del sistema. [Guía y alcance de Backups](docs/backups-2026-10-06/README.md).
 
+La [publicación 1.8.0](https://github.com/LucasSabena/axon/releases/tag/v1.8.0) renueva el diseño de todas las pantallas, abre en un tercio del tiempo, sincroniza Biblioteca por partes y corrige la terminal que se congelaba con salidas largas. [Notas](docs/releases/v1.8.0.md).
+
 La [publicación 1.7.0](https://github.com/LucasSabena/axon/releases/tag/v1.7.0) hace rápida la navegación de Archivos, mueve selecciones grandes con una sola confirmación, permite arrastrar o copiar archivos hacia otros programas y trae un visor de PDF nuevo. [Notas](docs/releases/v1.7.0.md).
 
 La [publicación 1.5.0](https://github.com/LucasSabena/axon/releases/tag/v1.5.0) unifica Archivos y Biblioteca en un explorador con panel de navegación, menú contextual único y teclado completo. 
@@ -208,7 +210,7 @@ Flechas, Inicio/Fin, Enter y selección con Shift/Ctrl funcionan sobre los archi
 
 Archivos muestra los discos físicos y sus volúmenes desde el host: internos, USB y otros discos externos, con capacidad, espacio libre y estado. La lista se actualiza al abrir la sección, al volver a la ventana y cada 12 segundos mientras está visible. «Actualizar discos» consulta nuevamente el sistema. Un volumen montado abre su carpeta; uno externo sin montar permite «Montar». Los formatos sin un volumen navegable permanecen visibles.
 
-El botón **Explorar discos** de la barra superior está disponible en todas las secciones. Inicio, Salud, Métricas, Almacenamiento, Proyectos, Agentes, Biblioteca, Compose, Drop y Backups muestran el mismo inventario. Los selectores de carpetas permiten recorrer cualquier disco montado, incluso en ubicaciones personalizadas; dos montajes del mismo volumen no duplican la capacidad.
+El botón **Explorar discos**, al pie del menú, está disponible en todas las secciones. Inicio, Salud, Métricas, Almacenamiento, Proyectos, Agentes, Biblioteca, Compose, Drop y Backups muestran el mismo inventario. Los selectores de carpetas permiten recorrer cualquier disco montado, incluso en ubicaciones personalizadas; dos montajes del mismo volumen no duplican la capacidad.
 
 Proyectos y los documentos de agentes se buscan también en discos montados, con límites de profundidad, tiempo y cantidad de entradas. Biblioteca conserva sus carpetas elegidas: **Configuración → Agregar carpeta de un disco** incorpora otra ubicación; no se indexan discos completos automáticamente. Compose permite abrir YAML de otro disco. Métricas permite elegir el disco del gráfico; el historial de cada volumen empieza con sus primeras muestras reales. Las memorias y conversaciones de agentes registrados usan sus ubicaciones nativas y admiten configuraciones en otros discos.
 
