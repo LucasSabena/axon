@@ -6,9 +6,7 @@ first time a job needs it, serves jobs over HTTP on 127.0.0.1 and exits by
 itself after --idle seconds without work, so the model never sits in RAM/VRAM
 when nobody is using it.
 
-Engines:
-  whisper   openai-whisper (system python, CUDA when available)
-  parakeet  NVIDIA Parakeet TDT 0.6B v3 via onnx-asr (CPU, 25 languages)
+TinyASR INT4 on CPU.
 """
 import argparse
 import hmac
@@ -21,13 +19,13 @@ import tempfile
 import threading
 import time
 import traceback
-import types
+import array
 import uuid
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--engine", default="whisper", choices=["whisper", "parakeet"])
+ap.add_argument("--engine", default="tinyasr", choices=["tinyasr"])
 ap.add_argument("--port", type=int, required=True)
 ap.add_argument("--idle", type=int, default=600)
 ap.add_argument("--models", default=os.path.expanduser("~/.cache/axon-library/models"))
@@ -39,8 +37,8 @@ TOKEN = os.environ.get("AXON_ASR_TOKEN", "")
 MAX_BODY = 128 * 1024
 FFMPEG_TIMEOUT = 30 * 60  # decoding a very long source to wav
 
-PARAKEET_REPO = "istupakov/parakeet-tdt-0.6b-v3-onnx"
-PARAKEET_NAME = "nemo-parakeet-tdt-0.6b-v3"
+sys.path.insert(0, os.path.expanduser("~/.local/share/tinyasr"))
+from tiny import Model, segments
 
 lock = threading.Lock()
 jobs = {}
@@ -60,57 +58,20 @@ def touch():
 # ---------- Model loading ----------
 
 def free_model():
-    state["model"] = None
-    state["name"] = None
-    try:
-        import gc
-        gc.collect()
-        if args.engine == "whisper":
-            import torch
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-    except Exception:
-        pass
+    if state["model"]:
+        state["model"].close()
+    state.update(model=None, name=None)
 
 
 def load(name, job):
-    if state["model"] is not None and state["name"] == name:
-        return state["model"]
-    free_model()
-    state["loading"] = True
-    job["stage"] = "loading"
-    try:
-        if args.engine == "whisper":
-            import torch
-            import whisper
-            dev = "cuda" if torch.cuda.is_available() else "cpu"
-            try:
-                m = whisper.load_model(name, device=dev)
-            except RuntimeError as e:
-                # Out of VRAM (or a broken driver) — CPU still works, just slower.
-                if dev != "cuda":
-                    raise
-                print("cuda load failed, falling back to cpu:", e, flush=True)
-                torch.cuda.empty_cache()
-                dev = "cpu"
-                m = whisper.load_model(name, device=dev)
-            state["device"] = dev
-        else:
-            import onnx_asr
-            d = os.path.join(args.models, "parakeet-tdt-0.6b-v3")
-            if not os.path.exists(os.path.join(d, "config.json")):
-                job["stage"] = "downloading"
-                from huggingface_hub import snapshot_download
-                snapshot_download(PARAKEET_REPO, local_dir=d)
-            asr = onnx_asr.load_model(PARAKEET_NAME, d)
-            vad = onnx_asr.load_vad("silero")
-            m = asr.with_vad(vad)
-            state["device"] = "cpu"
-        state["model"] = m
-        state["name"] = name
-        return m
-    finally:
-        state["loading"] = False
+    if not state["model"]:
+        state["loading"] = True
+        job["stage"] = "loading"
+        try:
+            state.update(model=Model(), name="en-es-it-pt", device="cpu")
+        finally:
+            state["loading"] = False
+    return state["model"]
 
 
 # ---------- Audio ----------
@@ -171,66 +132,17 @@ def to_wav(src, job=None):
 
 # ---------- Engines ----------
 
-def run_whisper(job, model, wav, dur):
-    import whisper.transcribe as wt
-
-    class Progress:
-        def __init__(self, total=None, **_):
-            self.total = total or 1
-            self.n = 0
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            return False
-
-        def update(self, n=1):
-            self.n += n
-            job["pct"] = min(99, round(self.n * 100 / self.total))
-            touch()
-            if job.get("cancel"):
-                raise Cancelled()
-
-    wt.tqdm = types.SimpleNamespace(tqdm=Progress)
-    opts = job["opts"]
-    kw = {
-        "language": opts.get("language") or None,
-        "task": "translate" if opts.get("task") == "translate" else "transcribe",
-        "verbose": None,
-        "fp16": state["device"] == "cuda",
-        "condition_on_previous_text": False,
-    }
-    if opts.get("prompt"):
-        kw["initial_prompt"] = str(opts["prompt"])[:600]
-    if opts.get("words"):
-        kw["word_timestamps"] = True
-    r = model.transcribe(wav, **kw)
-    segs = []
-    for s in r.get("segments", []):
-        t = (s.get("text") or "").strip()
-        if not t:
-            continue
-        seg = {"start": round(float(s["start"]), 3), "end": round(float(s["end"]), 3), "text": t}
-        if opts.get("words") and s.get("words"):
-            seg["words"] = [{"w": w["word"], "s": round(float(w["start"]), 2), "e": round(float(w["end"]), 2)} for w in s["words"]]
-        segs.append(seg)
-    return {"language": r.get("language"), "segments": segs}
-
-
-def run_parakeet(job, model, wav, dur):
-    segs = []
-    for s in model.recognize(wav):
-        if job.get("cancel"):
-            raise Cancelled()
-        t = (getattr(s, "text", "") or "").strip()
-        end = float(getattr(s, "end", 0) or 0)
-        if t:
-            segs.append({"start": round(float(getattr(s, "start", 0) or 0), 3), "end": round(end, 3), "text": t})
-        if dur:
-            job["pct"] = min(99, round(end * 100 / dur))
-        touch()
-    return {"language": None, "segments": segs}
+def run_tinyasr(job, model, wav, dur):
+    lang = job["opts"].get("language") or "es"
+    with wave.open(wav, "rb") as src:
+        def blocks():
+            while data := src.readframes(16000):
+                if job.get("cancel"):
+                    raise Cancelled()
+                touch()
+                job["pct"] = min(99, round(src.tell() * 100 / max(1, src.getnframes())))
+                yield array.array("f", (v / 32768 for v in array.array("h", data))).tobytes()
+        return {"language": lang, "segments": list(segments(model.recognize(blocks(), lang)))}
 
 
 def worker():
@@ -248,7 +160,7 @@ def worker():
                 # Warm pseudo-job: only pull the model into memory so the first
                 # real transcription doesn't pay the load cost.
                 job["stage"] = "loading"
-                load(job["opts"].get("model") or ("turbo" if args.engine == "whisper" else PARAKEET_NAME), job)
+                load(job["opts"].get("model") or "en-es-it-pt", job)
                 job["state"] = "done"
                 job["pct"] = 100
                 continue
@@ -257,10 +169,10 @@ def worker():
             job["duration"] = round(dur, 2)
             if job.get("cancel"):
                 raise Cancelled()
-            model = load(job["opts"].get("model") or ("turbo" if args.engine == "whisper" else PARAKEET_NAME), job)
+            model = load(job["opts"].get("model") or "en-es-it-pt", job)
             job["stage"] = "transcribing"
             t0 = time.time()
-            res = (run_whisper if args.engine == "whisper" else run_parakeet)(job, model, wav, dur)
+            res = run_tinyasr(job, model, wav, dur)
             res.update({
                 "engine": args.engine,
                 "model": state["name"],

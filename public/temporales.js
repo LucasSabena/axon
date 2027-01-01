@@ -5,7 +5,7 @@
   const root = document.getElementById('temp-content');
   if (!root) return;
 
-  const LANGS = [['', 'Detectar automáticamente'], ['es', 'Español'], ['en', 'Inglés'], ['pt', 'Portugués'], ['fr', 'Francés'], ['it', 'Italiano'], ['de', 'Alemán'], ['ca', 'Catalán'], ['ja', 'Japonés'], ['zh', 'Chino'], ['ru', 'Ruso']];
+  const LANGS = [['es', 'Español'], ['en', 'Inglés'], ['pt', 'Portugués'], ['it', 'Italiano']];
   const STAGES = { queued: 'En cola', starting: 'Iniciando el motor', audio: 'Preparando el audio', loading: 'Cargando el modelo', downloading: 'Descargando el modelo', transcribing: 'Transcribiendo' };
   const fmtSize = (b) => {
     if (!Number.isFinite(b)) return '';
@@ -38,12 +38,11 @@
   root.innerHTML = `
     <section class="platform-panel temp-panel" aria-labelledby="temp-tr-h">
       <h3 id="temp-tr-h">${icon('captions')} Transcripción rápida</h3>
-      <p class="temp-lead">Subí un audio o un video, elegí el motor y recibí el texto. <strong>El archivo se borra apenas termina</strong> y el texto se borra solo <span data-tr-ttl>10</span> minutos después.</p>
+      <p class="temp-lead">Subí un audio o un video, elegí el idioma y recibí el texto. <strong>El archivo se borra apenas termina</strong> y el texto se borra solo <span data-tr-ttl>10</span> minutos después.</p>
       <div class="temp-opts platform-form">
         <label>Motor<select data-engine></select></label>
         <label>Modelo<select data-model></select></label>
         <label>Idioma<select data-lang>${LANGS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></label>
-        <label class="temp-check"><input type="checkbox" data-translate> Traducir al inglés <small>(sólo Whisper)</small></label>
       </div>
       <div class="temp-drop" data-drop="transcribe" tabindex="0" role="button" aria-label="Elegir audios o videos para transcribir">
         ${icon('audio-lines')}<strong>Soltá audios o videos acá</strong><span>o hacé clic para elegirlos</span>
@@ -94,28 +93,26 @@
   const q = (s) => root.querySelector(s);
   const dlJobsEl = q('[data-dl-jobs]'), foundEl = q('[data-found]');
   const jobsEl = q('[data-jobs]'), filesEl = q('[data-files]'), upsEl = q('[data-ups]');
-  const engineSel = q('[data-engine]'), modelSel = q('[data-model]'), langSel = q('[data-lang]'), trSel = q('[data-translate]');
+  const engineSel = q('[data-engine]'), modelSel = q('[data-model]'), langSel = q('[data-lang]');
 
   // ---------- Motor / modelo ----------
   function fillEngines() {
     const engines = data?.asr?.engines || [];
-    const prev = engineSel.value || stored('engine') || 'whisper';
-    engineSel.innerHTML = engines.map((e) => `<option value="${esc(e.id)}"${e.available ? '' : ' disabled'}>${esc(e.label)} · ${esc(e.note)}</option>`).join('') || '<option value="whisper">Whisper</option>';
+    const prev = engineSel.value || stored('engine') || 'tinyasr';
+    engineSel.innerHTML = engines.map((e) => `<option value="${esc(e.id)}"${e.available ? '' : ' disabled'}>${esc(e.label)} · ${esc(e.note)}</option>`).join('') || '<option value="tinyasr">TinyASR</option>';
     if (engines.some((e) => e.id === prev && e.available)) engineSel.value = prev;
     fillModels();
   }
   function fillModels() {
     const e = (data?.asr?.engines || []).find((x) => x.id === engineSel.value);
-    const hints = { turbo: 'rápido y preciso', 'large-v3': 'el más preciso, más lento', medium: 'equilibrado', small: 'liviano', base: 'el más liviano' };
+    const hints = { 'en-es-it-pt': 'INT4' };
     const prev = modelSel.value || stored('model');
     modelSel.innerHTML = (e?.models || []).map((m) => `<option value="${esc(m)}">${esc(m)}${hints[m] ? ' — ' + hints[m] : ''}</option>`).join('');
     if ((e?.models || []).includes(prev)) modelSel.value = prev;
-    trSel.disabled = engineSel.value !== 'whisper';
-    if (trSel.disabled) trSel.checked = false;
   }
   engineSel.onchange = () => { store('engine', engineSel.value); modelSel.value = ''; fillModels(); };
   modelSel.onchange = () => store('model', modelSel.value);
-  langSel.value = stored('lang') || 'es';
+  langSel.value = LANGS.some(([v]) => v === stored('lang')) ? stored('lang') : 'es';
   langSel.onchange = () => store('lang', langSel.value);
 
   // ---------- Subidas (mismo cargador por bloques que Archivos) ----------
@@ -163,7 +160,7 @@
   async function handleFiles(list, area) {
     const files = [...list];
     if (!files.length) return;
-    const opts = { engine: engineSel.value, model: modelSel.value, language: langSel.value, task: trSel.checked ? 'translate' : 'transcribe' };
+    const opts = { engine: engineSel.value, model: modelSel.value, language: langSel.value, task: 'transcribe' };
     for (const file of files) {
       const key = 'u' + Math.random().toString(36).slice(2);
       const row = { name: file.name, pct: 0, area };
@@ -229,7 +226,7 @@
       if (j.state === 'done') {
         body.innerHTML = `
           <textarea readonly rows="7" aria-label="Texto de ${esc(j.name)}"></textarea>
-          <p class="temp-note">${esc(j.note || '')}${j.model ? ` · ${esc(j.engine === 'parakeet' ? 'Parakeet' : 'Whisper ' + j.model)}` : ''}</p>
+          <p class="temp-note">${esc(j.note || '')}${j.model ? ` · ${esc('TinyASR')}` : ''}</p>
           <div class="platform-toolbar">
             <button type="button" class="btn-primary" data-copy>${icon('copy')} Copiar texto</button>
             ${['txt', 'srt', 'vtt', 'md'].map((f) => `<a class="btn-secondary" href="${exp(j.id, f, true)}" download>${f.toUpperCase()}</a>`).join('')}

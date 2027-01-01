@@ -2361,7 +2361,7 @@
     { v: 'mp3', l: 'MP3', br: 192 }, { v: 'm4a', l: 'M4A · AAC', br: 160 }, { v: 'opus', l: 'Opus', br: 96 },
     { v: 'ogg', l: 'OGG · Opus', br: 96 }, { v: 'flac', l: 'FLAC (sin pérdida)' }, { v: 'wav', l: 'WAV' },
   ];
-  const LANGS = [['', 'Detectar automáticamente'], ['es', 'Español'], ['en', 'Inglés'], ['pt', 'Portugués'], ['fr', 'Francés'], ['it', 'Italiano'], ['de', 'Alemán'], ['ca', 'Catalán'], ['nl', 'Neerlandés'], ['pl', 'Polaco'], ['ru', 'Ruso'], ['uk', 'Ucraniano'], ['ja', 'Japonés'], ['zh', 'Chino'], ['ko', 'Coreano'], ['ar', 'Árabe']];
+  const LANGS = [['es', 'Español'], ['en', 'Inglés'], ['pt', 'Portugués'], ['it', 'Italiano']];
   const IMG_KINDS = ['image', 'raw', 'vector', 'design'];
   const toolKind = (it) => (IMG_KINDS.includes(it.k) && (it.th !== -1 || it.k !== 'design') ? 'image' : it.k === 'video' ? 'video' : it.k === 'audio' ? 'audio' : '');
   const canTool = (it) => !!toolKind(it);
@@ -2776,8 +2776,8 @@
     if (!list.length) return toast('Elegí videos o audios para transcribir', 'error');
     const caps = await getCaps(true);
     const asr = caps.asr || {};
-    let engine = localStorage.getItem('tr-engine') || 'whisper';
-    if (engine === 'whisper' && caps.caps && caps.caps.whisper === false) engine = 'parakeet';
+    const engine = 'tinyasr';
+    localStorage.removeItem('tr-model');
     const had = list.filter((it) => it.tr).length;
     const status = (e) => {
       const h = asr[e];
@@ -2788,50 +2788,28 @@
     openModal(`
       <h3>${icon('captions')} Transcribir ${list.length === 1 ? esc(list[0].n) : `${list.length} archivos`}</h3>
       <div class="lt-engines">
-        <button class="lt-engine" data-e="whisper"${caps.caps?.whisper === false ? ' disabled' : ''}><b>Whisper</b><small>Más preciso · 99 idiomas · traduce · ${caps.caps?.cuda ? 'GPU' : 'CPU'}</small>${status('whisper')}</button>
-        <button class="lt-engine" data-e="parakeet"><b>Parakeet v3 · NVIDIA</b><small>Muy rápido en CPU · 25 idiomas europeos</small>${status('parakeet')}</button>
+        <div class="lt-engine on" style="grid-column:1/-1"><b>TinyASR</b><small>CPU · Español, inglés, portugués e italiano</small>${status(engine)}</div>
       </div>
       <div class="lt-grid">
-        <label id="tr-model-w">Modelo<select id="tr-model">
-          <option value="turbo">turbo · rápido y preciso (recomendado)</option>
-          <option value="large-v3">large-v3 · máxima precisión</option>
-          <option value="medium">medium</option>
-          <option value="small">small · el más rápido</option></select></label>
         <label>Idioma<select id="tr-lang">${LANGS.map(([v, l]) => `<option value="${v}"${v === (localStorage.getItem('tr-lang') ?? 'es') ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
-        <label id="tr-task-w">Tarea<select id="tr-task"><option value="transcribe">Transcribir en el idioma original</option><option value="translate">Traducir al inglés</option></select></label>
       </div>
-      <label id="tr-prompt-w">Palabras clave <small class="lt-hint">(opcional: nombres, marcas, jerga — mejora la precisión)</small><input type="text" id="tr-prompt" placeholder="Ej: Axon, Demo, ablandador"></label>
       <p class="lib-muted">${icon('memory-stick')} El modelo se carga solo para esto y se descarga de la memoria a los ${Math.round((asr.idle || 600) / 60)} minutos sin uso.</p>
       ${had ? `<p class="lib-muted">${icon('alert-triangle')} ${had === 1 && list.length === 1 ? 'Ya tiene' : `${had} ya tienen`} transcripción — se va a reemplazar.</p>` : ''}
-      <div class="modal-actions">${asr.whisper || asr.parakeet ? `<button class="btn-secondary" id="tr-free" title="Cerrar los motores cargados y liberar memoria">${icon('power')} Liberar memoria</button><span class="lt-sp"></span>` : ''}<button class="btn-secondary" data-close>Cancelar</button><button class="btn-primary" id="tr-go">${icon('captions')} Transcribir</button></div>`, 'lib-tr-modal');
-    const sync = () => {
-      $$('.lt-engine').forEach((b) => b.classList.toggle('on', b.dataset.e === engine));
-      $('#tr-model-w').classList.toggle('hidden', engine !== 'whisper');
-      $('#tr-task-w').classList.toggle('hidden', engine !== 'whisper');
-      $('#tr-prompt-w').classList.toggle('hidden', engine !== 'whisper');
-    };
-    $('#tr-model').value = localStorage.getItem('tr-model') || 'turbo';
-    // Warm the engine + model in the background so the first file doesn't pay
-    // the load cost (and first-load hiccups don't land on a real job).
-    const warm = () => api('/api/library/asr/warm', { method: 'POST', body: { engine, model: engine === 'whisper' ? $('#tr-model').value : undefined } }).catch(() => {});
-    $$('.lt-engine').forEach((b) => b.addEventListener('click', () => { engine = b.dataset.e; sync(); warm(); }));
-    $('#tr-model').addEventListener('change', warm);
-    sync();
-    if (engine === 'whisper' ? caps.caps?.whisper !== false : true) warm();
+      <div class="modal-actions">${asr.tinyasr ? `<button class="btn-secondary" id="tr-free" title="Cerrar los motores cargados y liberar memoria">${icon('power')} Liberar memoria</button><span class="lt-sp"></span>` : ''}<button class="btn-secondary" data-close>Cancelar</button><button class="btn-primary" id="tr-go">${icon('captions')} Transcribir</button></div>`, 'lib-tr-modal');
+    if (caps.caps?.tinyasr) api('/api/library/asr/warm', { method: 'POST', body: { engine } }).catch(() => {});
     $('#tr-free')?.addEventListener('click', async () => {
-      await Promise.all(['whisper', 'parakeet'].map((e) => api(`/api/library/asr/${e}/stop`, { method: 'POST' }).catch(() => {})));
+      await Promise.all([engine].map((e) => api(`/api/library/asr/${e}/stop`, { method: 'POST' }).catch(() => {})));
       toast('Memoria liberada', 'ok', '', 2000);
       closeModal();
     });
     $('#tr-go').addEventListener('click', async () => {
       localStorage.setItem('tr-engine', engine);
-      localStorage.setItem('tr-model', $('#tr-model').value);
       localStorage.setItem('tr-lang', $('#tr-lang').value);
       $('#tr-go').disabled = true;
       try {
         await api('/api/library/tools/run', {
           method: 'POST',
-          body: { ids: list.map((it) => it.id), op: 'transcribe', opts: { engine, model: $('#tr-model').value, language: $('#tr-lang').value, task: $('#tr-task').value, prompt: $('#tr-prompt').value } },
+          body: { ids: list.map((it) => it.id), op: 'transcribe', opts: { engine, language: $('#tr-lang').value } },
         });
         closeModal();
         showJobs(true);
@@ -2874,7 +2852,7 @@
           <button class="lv-btn" id="lv-tr-edit" title="Editar texto">${icon(editing ? 'check' : 'pencil')}</button>
           <button class="lv-btn" id="lv-tr-more" title="Descargar / guardar">${icon('download')}</button>
         </div>
-        <small class="lv-tr-meta">${esc(t.engine === 'parakeet' ? 'Parakeet v3' : `Whisper ${t.model || ''}`)}${t.language ? ' · ' + esc(t.language) : ''} · ${t.segments.length} segmentos${t.edited ? ' · editada' : ''}</small>
+        <small class="lv-tr-meta">${esc(t.engine === 'tinyasr' ? 'TinyASR' : 'Transcripción anterior')}${t.language ? ' · ' + esc(t.language) : ''} · ${t.segments.length} segmentos${t.edited ? ' · editada' : ''}</small>
         <div class="lv-tr-list${editing ? ' editing' : ''}" id="lv-tr-list">${t.segments.map((s, i) => (!ql || s.text.toLowerCase().includes(ql)) ? `<div class="lv-seg" data-i="${i}" data-s="${s.start}"><time>${mmss(s.start)}</time><p${editing ? ' contenteditable="plaintext-only"' : ''}>${esc(s.text)}</p></div>` : '').join('') || '<p class="lib-muted">Sin coincidencias</p>'}</div>`;
       $('#lv-tr-q').addEventListener('input', debounce((e) => { draw(e.target.value); $('#lv-tr-q').focus(); const v = $('#lv-tr-q'); v.setSelectionRange(v.value.length, v.value.length); }, 200));
       $('#lv-tr-list').addEventListener('click', (e) => {

@@ -21,5 +21,5 @@ export const CAPABILITIES = [
   {id:'pnpm',name:'Almacén pnpm',reason:'Puede contener ejecutables activos y enlaces compartidos. Sin dry-run validado; no se estima ahorro ni se poda.'},
   {id:'logs',name:'Journal y Docker build',reason:'La limpieza Docker de Salud conserva su alcance de siete días. Journal necesita una política de retención aprobada.'},
   {id:'agents',name:'Historial OpenCode',reason:'Esquema y versión sin certificar: no se leen mensajes ni se ejecuta SQL de borrado o VACUUM.'},
-  {id:'backups',name:'Respaldos y modelos',reason:'Revisión únicamente. Restic, perfiles, Whisper y Hugging Face pueden ser dependencias funcionales.'},
+  {id:'backups',name:'Respaldos y modelos',reason:'Revisión únicamente. Restic, perfiles, TinyASR y Hugging Face pueden ser dependencias funcionales.'},
 ].map(c=>({...c,version:1,canExecute:['trash','packages','builds','remote'].includes(c.id)}));

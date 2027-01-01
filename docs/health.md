@@ -31,7 +31,7 @@ Explorador estilo `ncdu`: tamaño de cada carpeta, entrar con un clic y **enviar
 - CPU por núcleo, memoria, swap y presión (`/proc/pressure`), que es lo que realmente indica si "está lento".
 - Procesos agrupados por programa. Acciones: **bajar prioridad** (sólo sube el valor *nice* y pone E/S en clase idle) y **cerrar** (SIGTERM). Cada acción verifica `pid + starttime` para no tocar un proceso reciclado.
 - Se protegen: procesos de otros usuarios, kernel, `systemd`, `sshd`, `docker`, `cloudflared`, el propio AXON, etc.
-- **Prioridad automática** (estilo `ananicy`): cada 30 s baja la prioridad de ffmpeg, compiladores, compresores, whisper e indexadores. Se pueden agregar reglas por texto del comando. Nunca cierra nada.
+- **Prioridad automática** (estilo `ananicy`): cada 30 s baja la prioridad de ffmpeg, compiladores, compresores, tinyasr e indexadores. Se pueden agregar reglas por texto del comando. Nunca cierra nada.
 - *Posiblemente olvidados*: servidores de desarrollo con más de 6 h y sin actividad. Sólo sugiere.
 - Debajo queda el panel de contenedores de Docker (`optimizer.js`).
 

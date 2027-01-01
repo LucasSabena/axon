@@ -180,7 +180,7 @@ export const DEFAULT_NICE_RULES: NiceRule[] = [
   { id: 'encoders', label: 'Video y audio (ffmpeg, HandBrake, x265)', needles: ['ffmpeg', 'handbrakecli', 'x265', 'x264'], nice: 10, enabled: true },
   { id: 'compilers', label: 'Compiladores (cargo, rustc, gcc, tsc)', needles: ['rustc', 'cargo build', 'cc1plus', 'cc1 ', '/ld ', 'tsc '], nice: 10, enabled: true },
   { id: 'archivers', label: 'Compresión y copias (tar, zstd, rsync)', needles: ['zstd', 'rsync', ' xz ', 'gzip', '7z '], nice: 10, enabled: true },
-  { id: 'whisper', label: 'Transcripción (whisper)', needles: ['whisper', 'transcribe_worker'], nice: 10, enabled: true },
+  { id: 'tinyasr', label: 'Transcripción (tinyasr)', needles: ['tinyasr', 'transcribe_worker'], nice: 10, enabled: true },
   { id: 'indexers', label: 'Indexadores (du, find, tracker)', needles: ['tracker-miner', 'baloo', ' du -', 'plocate-build', 'updatedb'], nice: 15, enabled: true },
 ];
 

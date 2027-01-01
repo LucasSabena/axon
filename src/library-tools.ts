@@ -66,7 +66,7 @@ function fail(c: Context, status: number, error: string, extra?: Record<string, 
 
 // ---------- Capabilities ----------
 
-interface Caps { jxl: boolean; heic: boolean; avif: boolean; webp: boolean; oxipng: boolean; pngquant: boolean; nvenc: boolean; whisper: boolean; uv: boolean; cuda: boolean }
+interface Caps { jxl: boolean; heic: boolean; avif: boolean; webp: boolean; oxipng: boolean; pngquant: boolean; nvenc: boolean; tinyasr: boolean; uv: boolean; cuda: boolean }
 let caps: Caps | null = null;
 let capsP: Promise<Caps> | null = null;
 
@@ -81,12 +81,11 @@ function getCaps(): Promise<Caps> {
     // heif-enc ships without an HEVC encoder unless libheif-plugin-x265 is in.
     const heic = (await hostExec(`heif-enc --list-encoders 2>/dev/null | sed -n '/^HEIC/,/^[A-Z]/p' | grep -q '^- '`, { user: 'user', timeoutMs: 8000 })).ok;
     const nv = await hostExec('ffmpeg -v error -f lavfi -i color=s=256x256:d=0.2 -c:v h264_nvenc -f null - >/dev/null 2>&1', { user: 'user', timeoutMs: 20_000 });
-    const wh = await hostExec(`python3 -c 'import whisper,torch;print(int(torch.cuda.is_available()))'`, { user: 'user', timeoutMs: 60_000 });
+    const runtime = await hostExec('test -r ~/.local/share/tinyasr/tiny.py && test -r ~/.local/share/tinyasr/libtinyasr.so && test -r ~/.local/share/tinyasr/models/en-es-it-pt.tzf && test -r ~/.local/share/tinyasr/models/silero_vad.onnx', { user: 'user', timeoutMs: 8000 });
     caps = {
       jxl, heic, avif, webp, oxipng, pngquant, uv,
       nvenc: nv.ok,
-      whisper: wh.ok,
-      cuda: wh.ok && wh.stdout.trim().endsWith('1'),
+      tinyasr: runtime.ok, cuda: false,
     };
     return caps;
   })().finally(() => { capsP = null; });
@@ -647,8 +646,7 @@ async function runFfmpeg(j: Job, it: LibItem, out: string, pidf: string): Promis
 
 const ASR_IDLE = Number(process.env.ASR_IDLE_SECONDS || 600);
 const ENGINES = {
-  whisper: { port: 47961, label: 'Whisper', models: ['turbo', 'large-v3', 'medium', 'small', 'base'] },
-  parakeet: { port: 47962, label: 'Parakeet v3', models: ['nemo-parakeet-tdt-0.6b-v3'] },
+  tinyasr: { port: 47963, label: 'TinyASR', models: ['en-es-it-pt'] },
 } as const;
 type Engine = keyof typeof ENGINES;
 const starting = new Map<Engine, Promise<void>>();
@@ -690,19 +688,12 @@ async function ensureAsr(engine: Engine, j?: { cancelled?: boolean }): Promise<v
     const c = await getCaps();
     const port = ENGINES[engine].port;
     const args = `--engine ${engine} --port ${port} --idle ${ASR_IDLE} --models ${shq(ctx.cacheHost() + '/models')}`;
-    let cmd: string;
-    if (engine === 'whisper') {
-      if (!c.whisper) throw new Error('openai-whisper no está instalado en el servidor (pip install openai-whisper)');
-      cmd = `exec env AXON_ASR_TOKEN=${shq(asrToken(engine))} python3 ${shq(worker)} ${args}`;
-    } else {
-      if (!c.uv) throw new Error('Parakeet necesita uv instalado en el servidor');
-      cmd = `exec env AXON_ASR_TOKEN=${shq(asrToken(engine))} uv run -q --with 'onnx-asr[cpu,hub]' python ${shq(worker)} ${args}`;
-    }
+    if (!c.tinyasr) throw new Error('TinyASR no está instalado en el servidor');
+    const cmd = `exec env AXON_ASR_TOKEN=${shq(asrToken(engine))} python3 ${shq(worker)} ${args}`;
     const log = `${ctx.cacheHost()}/asr-${engine}.log`;
     const sp = await hostSpawnDetached(cmd, ctx.cacheHost(), log, 'user');
     if (!sp.ok) throw new Error(`No se pudo iniciar ${ENGINES[engine].label}: ${sp.error}`);
-    // First Parakeet start installs onnx-asr with uv — can take a while.
-    const until = Date.now() + 8 * 60_000;
+    const until = Date.now() + 30000;
     while (Date.now() < until) {
       if (j?.cancelled) throw new Error('cancelado');
       await Bun.sleep(700);
@@ -760,7 +751,7 @@ export interface AsrOptions { engine?: string; model?: string; language?: string
 // Shared by the library job and the "Temporales" quick transcription: runs one
 // file (host path) through the on-demand worker, with one transparent retry.
 export async function transcribeHostFile(hostPath: string, o: AsrOptions, j: AsrProgress): Promise<Record<string, unknown>> {
-  const engine = (o.engine === 'parakeet' ? 'parakeet' : 'whisper') as Engine;
+  const engine: Engine = 'tinyasr';
   const base = `http://127.0.0.1:${ENGINES[engine].port}`;
   const opts = { model: o.model, language: o.language || null, task: o.task, prompt: o.prompt };
   await toolsCtx?.ready();
@@ -829,7 +820,7 @@ export async function transcribeHostFile(hostPath: string, o: AsrOptions, j: Asr
 }
 
 async function runTranscribe(j: Job, it: LibItem): Promise<void> {
-  const engine = (j.opts.engine === 'parakeet' ? 'parakeet' : 'whisper') as Engine;
+  const engine: Engine = 'tinyasr';
   const res = await transcribeHostFile(it.p, { engine, model: j.opts.model as string, language: (j.opts.language as string) || null, task: j.opts.task as string, prompt: j.opts.prompt as string }, j);
   const segs = (res.segments as Segment[]) || [];
   await saveTranscript(it.tk, {
@@ -855,8 +846,7 @@ export async function asrInfo() {
   return {
     cuda: c.cuda,
     engines: [
-      { id: 'whisper', label: ENGINES.whisper.label, available: c.whisper, models: [...ENGINES.whisper.models] as string[], note: c.whisper ? (c.cuda ? 'GPU' : 'CPU') : 'openai-whisper no está instalado' },
-      { id: 'parakeet', label: ENGINES.parakeet.label, available: c.uv, models: [...ENGINES.parakeet.models] as string[], note: c.uv ? 'CPU · 25 idiomas' : 'Necesita uv instalado' },
+      { id: 'tinyasr', label: ENGINES.tinyasr.label, available: c.tinyasr, models: [...ENGINES.tinyasr.models], note: c.tinyasr ? 'CPU · 4 idiomas' : 'TinyASR no está instalado' },
     ],
   };
 }
@@ -936,11 +926,11 @@ export function registerLibraryTools(app: Hono, ctx: LibCtx): void {
   app.get('/api/library/tools/caps', async (c) => {
     await ctx.ready();
     const k = await getCaps();
-    const [wh, pk] = await Promise.all([asrHealth('whisper'), asrHealth('parakeet')]);
+    const tinyasr = await asrHealth('tinyasr');
     return c.json({
       ok: true, caps: k,
       presets: Object.fromEntries(Object.entries(VPRESETS).map(([key, v]) => [key, v.label])),
-      asr: { idle: ASR_IDLE, whisper: wh, parakeet: pk, models: { whisper: ENGINES.whisper.models, parakeet: ENGINES.parakeet.models } },
+      asr: { idle: ASR_IDLE, tinyasr, models: { tinyasr: ENGINES.tinyasr.models } },
     });
   });
 
@@ -976,12 +966,13 @@ export function registerLibraryTools(app: Hono, ctx: LibCtx): void {
         opts = o as unknown as Record<string, unknown>;
         label = `${o.format.toUpperCase()}${['flac', 'wav'].includes(o.format) ? '' : ` · ${o.bitrate} kbps`}${o.mono ? ' · mono' : ''}${o.normalize ? ' · normalizado' : ''}`;
       } else {
-        const engine = b.opts?.engine === 'parakeet' ? 'parakeet' : 'whisper';
+        const engine: Engine = 'tinyasr';
         const models = ENGINES[engine].models as readonly string[];
         const model = models.includes(String(b.opts?.model)) ? String(b.opts?.model) : models[0];
-        const lang = /^[a-z]{2,3}$/.test(String(b.opts?.language || '')) ? String(b.opts?.language) : '';
-        opts = { engine, model, language: lang, task: b.opts?.task === 'translate' ? 'translate' : 'transcribe', prompt: String(b.opts?.prompt || '').slice(0, 600) };
-        label = `${ENGINES[engine].label}${engine === 'whisper' ? ` ${model}` : ''}${lang ? ` · ${lang}` : ''}${opts.task === 'translate' ? ' · traducir a inglés' : ''}`;
+        const lang = String(b.opts?.language || 'es');
+        if (!['es','en','it','pt'].includes(lang)) return fail(c, 400, 'Idioma no admitido por TinyASR');
+        opts = { engine, model, language: lang, task: 'transcribe' };
+        label = `TinyASR · ${lang}`;
       }
       const j: Job = {
         id: randomBytes(6).toString('base64url'),
@@ -1128,9 +1119,9 @@ export function registerLibraryTools(app: Hono, ctx: LibCtx): void {
   // first-load hiccups happen here instead of on a real job).
   app.post('/api/library/asr/warm', async (c) => {
     const b = await c.req.json<{ engine?: string; model?: string }>().catch(() => ({} as never));
-    const engine = (b?.engine === 'parakeet' ? 'parakeet' : 'whisper') as Engine;
+    const engine: Engine = 'tinyasr';
     const k = await getCaps();
-    if (engine === 'whisper' && !k.whisper) return fail(c, 400, 'Whisper no está instalado en el servidor');
+    if (engine === 'tinyasr' && !k.tinyasr) return fail(c, 400, 'TinyASR no está instalado en el servidor');
     const models = ENGINES[engine].models as readonly string[];
     const model = models.includes(String(b?.model)) ? String(b?.model) : models[0];
     await ensureAsr(engine);

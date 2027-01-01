@@ -12,7 +12,7 @@ import { asrInfo, transcribeHostFile, transcriptAs, type Transcript, type Segmen
 // TEMPORALES — two disposable areas living on a disk the administrator picks
 // (the big secondary disk by default):
 //
-//   * Transcripción rápida: upload audio/video, choose Whisper or Parakeet,
+//   * Transcripción rápida: upload audio/video, use TinyASR,
 //     get the text. The media is deleted the moment it is transcribed and the
 //     transcript itself disappears TRANSCRIBE_TTL minutes later.
 //   * Archivos temporales: a plain folder. Whatever stays in it for FILE_TTL
@@ -407,16 +407,17 @@ export function registerTempRoutes(app: Hono): void {
     }
     if (b.area !== 'transcribe') return fail(c, 400, 'Área inválida');
     const asr = await asrInfo();
-    const engine = b.engine === 'parakeet' ? 'parakeet' : 'whisper';
+    const engine = 'tinyasr';
     const eng = asr.engines.find((e) => e.id === engine)!;
     if (!eng.available) return fail(c, 400, `${eng.label} no está disponible: ${eng.note}`);
-    const model = eng.models.includes(String(b.model)) ? String(b.model) : eng.models[0];
-    const language = /^[a-z]{2,3}$/.test(String(b.language || '')) ? String(b.language) : '';
+    const model = eng.models[0];
+    const language = String(b.language || 'es');
+    if (!['es','en','it','pt'].includes(language)) return fail(c, 400, 'Idioma no admitido por TinyASR');
     const id = randomBytes(6).toString('hex');
     const dir = path.posix.join(trRoot(s), id);
     const mk = await hostExec(`mkdir -p -- ${shq(dir)}`, { user: 'user', timeoutMs: 15_000 });
     if (!mk.ok) return fail(c, 500, 'No se pudo preparar la carpeta de trabajo');
-    trJobs.set(id, { id, name, size, state: 'uploading', pct: 0, engine, model, language, task: b.task === 'translate' ? 'translate' : 'transcribe', created: Date.now(), dir });
+    trJobs.set(id, { id, name, size, state: 'uploading', pct: 0, engine, model, language, task: 'transcribe', created: Date.now(), dir });
     return ok(c, { id, dir, name: 'media' + (path.posix.extname(name).toLowerCase().replace(/[^.a-z0-9]/g, '') || '') });
   });
 
