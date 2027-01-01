@@ -66,6 +66,27 @@ export function isValidUnit(unit: string): boolean {
   return /^[A-Za-z0-9](?:[A-Za-z0-9_.@:-]|\\x[\da-fA-F]{2})*\.(service|socket|timer|scope)$/.test(unit);
 }
 
+/** Si la unidad se prende sola al arrancar el equipo, y qué otras unidades también la prenden. */
+export async function unitAutostart(unit: string, scope: 'user' | 'system') {
+  const command = scope === 'user' ? 'export XDG_RUNTIME_DIR=/run/user/$(id -u); systemctl --user' : 'systemctl';
+  const res = await hostExec(`${command} show --property=UnitFileState,WantedBy,RequiredBy,UpheldBy,TriggeredBy -- '${unit.replace(/'/g, "'\"'\"'")}'`, {
+    user: scope === 'user' ? 'user' : 'root', timeoutMs: 10_000,
+  });
+  return parseAutostart(res.ok ? res.stdout : '');
+}
+
+export function parseAutostart(show: string): { enabled: boolean; wokenBy: string[] } {
+  const props = new Map(show.split('\n').map((line) => {
+    const at = line.indexOf('=');
+    return [line.slice(0, at), line.slice(at + 1).trim()] as const;
+  }));
+  const wokenBy = ['WantedBy', 'RequiredBy', 'UpheldBy', 'TriggeredBy']
+    .flatMap((key) => (props.get(key) || '').split(' '))
+    // Los .target son el arranque mismo: los quita el `disable`.
+    .filter((unit) => unit && !unit.endsWith('.target'));
+  return { enabled: props.get('UnitFileState') === 'enabled', wokenBy: [...new Set(wokenBy)] };
+}
+
 export function stopSystemdUnit(unit: string, scope: 'user' | 'system', disable = false, cgroup?: string) {
   const command = scope === 'user' ? 'systemctl --user' : 'systemctl';
   const runtime = scope === 'user' ? 'export XDG_RUNTIME_DIR=/run/user/$(id -u); ' : '';

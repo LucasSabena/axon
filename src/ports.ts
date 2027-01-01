@@ -21,7 +21,7 @@ import type {
   KnownService,
   DomainMapping,
 } from './types';
-import { isCriticalUnit, isValidUnit, stopSystemdUnit } from './systemd-units';
+import { isCriticalUnit, isValidUnit, stopSystemdUnit, unitAutostart } from './systemd-units';
 
 // --- Well-known services, keyed by process name (comm) ---
 const KNOWN_PROCESSES: Record<string, { name: string; icon: string; protect?: boolean }> = {
@@ -839,6 +839,9 @@ export async function killPlan(pid: number, domains?: DomainMapping[], stopServi
     }
   }
 
+  const blocked = proc.blocked || (service ? await serviceCloseBlock(service, members, listeners) : undefined);
+  const autostart = service && !blocked ? await unitAutostart(service.unit, service.scope) : undefined;
+
   return {
     pid,
     name,
@@ -848,7 +851,8 @@ export async function killPlan(pid: number, domains?: DomainMapping[], stopServi
     portsFreed: ports,
     tree: [{ pid, name, cmd: maskCmd(cmd || name) }, ...tree.map((t) => ({ ...t, cmd: maskCmd(t.cmd) }))],
     warnings,
-    blocked: proc.blocked || (service ? await serviceCloseBlock(service, members, listeners) : undefined),
+    autostart: autostart?.enabled ? { wokenBy: autostart.wokenBy } : undefined,
+    blocked,
   };
 }
 
@@ -866,13 +870,16 @@ async function serviceCloseBlock(service: NonNullable<ReturnType<typeof systemdU
   return blocked ? `${service.unit}: ${blocked.blocked}` : undefined;
 }
 
-export async function closePortProcesses(pids: number[]) {
+/** Con `disable`, los servicios que se prenden solos tampoco vuelven al reiniciar el equipo. */
+export async function closePortProcesses(pids: number[], disable = false) {
   const listeners = await scanListeners();
   const failed: { pid: number; status: number; error: string }[] = [];
   const actions = new Map<string | number, { pids: number[]; members: number[]; run: () => Promise<string | undefined> }>();
   const killed: number[] = [];
   const skipped: number[] = [];
   const stoppedUnits: string[] = [];
+  // Cómo volver a prender lo que ya no arranca solo: apagado deja de verse en Puertos.
+  const undo: string[] = [];
   const closed: number[] = [];
 
   for (const pid of pids) {
@@ -906,9 +913,12 @@ export async function closePortProcesses(pids: number[]) {
         if (procStartTime(stat) !== proc.start || systemdUnit(cgroup)?.group !== service.group) {
           return 'Cambió el proceso del servicio. Actualizá Puertos y volvé a intentar.';
         }
-        const result = await stopSystemdUnit(service.unit, service.scope, false, service.group);
+        // `disable --now` falla sin detener nada si la unidad no tiene archivo propio (transitorias).
+        const off = disable && (await unitAutostart(service.unit, service.scope)).enabled;
+        const result = await stopSystemdUnit(service.unit, service.scope, off, service.group);
         if (!result.ok) return `No se pudo detener ${service.unit}: ${result.stderr.trim() || result.stdout.trim() || `exit ${result.code}`}`;
         stoppedUnits.push(service.unit);
+        if (off) undo.push(`${service.scope === 'user' ? 'systemctl --user' : 'sudo systemctl'} enable --now ${service.unit}`);
         killed.push(...members);
       } else {
         // Otra acción del lote puede haber cerrado un proceso hijo.
@@ -946,7 +956,7 @@ export async function closePortProcesses(pids: number[]) {
     }
   }
 
-  return { closed, failed, killed: [...new Set(killed)], skipped: [...new Set(skipped)], stoppedUnits };
+  return { closed, failed, killed: [...new Set(killed)], skipped: [...new Set(skipped)], stoppedUnits, undo };
 }
 
 function listenerKey(listener: Listener): string {

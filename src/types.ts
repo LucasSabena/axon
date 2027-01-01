@@ -62,6 +62,8 @@ export interface KillPlan {
   portsFreed: number[];
   tree: { pid: number; name: string; cmd: string }[];
   warnings: string[];
+  /** El servicio se prende solo al reiniciar el equipo. `wokenBy`: otras unidades que también lo prenden. */
+  autostart?: { wokenBy: string[] };
   blocked?: string;
 }
 

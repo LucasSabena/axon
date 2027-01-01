@@ -1,5 +1,5 @@
 // Build-time stamp: a release changes it, which makes the browser install the new worker.
-const CACHE = 'axon-067fa5960115';
+const CACHE = 'axon-a4c5ea5c310a';
 
 // A new release stays "waiting" until the user accepts the reload bar —
 // swapping the shell mid-session could strand open edits and jobs.

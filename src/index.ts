@@ -862,20 +862,21 @@ app.get('/api/ports/:pid/plan', async (c) => {
 app.post('/api/ports/:pid/kill', async (c) => {
   const pid = Number(c.req.param('pid'));
   if (!Number.isSafeInteger(pid) || pid <= 1) return fail(c, 400, 'PID inválido');
-  const result = await closePortProcesses([pid]);
+  const body = await c.req.json<{ disable?: unknown }>().catch(() => null);
+  const result = await closePortProcesses([pid], body?.disable === true);
   const failure = result.failed[0];
   if (failure) return fail(c, failure.status, failure.error);
   return c.json({ ok: true, ...result });
 });
 
 app.post('/api/ports/close', async (c) => {
-  const body = await c.req.json<{ pids?: unknown }>().catch(() => null);
+  const body = await c.req.json<{ pids?: unknown; disable?: unknown }>().catch(() => null);
   const pids = body?.pids;
   if (!Array.isArray(pids) || !pids.length || pids.length > 500 ||
       pids.some((pid) => !Number.isSafeInteger(pid) || pid <= 1)) {
     return fail(c, 400, 'Lista de PIDs inválida');
   }
-  return c.json({ ok: true, ...await closePortProcesses([...new Set<number>(pids)]) });
+  return c.json({ ok: true, ...await closePortProcesses([...new Set<number>(pids)], body?.disable === true) });
 });
 
 // Stop a systemd unit that supervises a process — the only way to really

@@ -702,16 +702,20 @@ $('#ports-table').addEventListener('click', async (e) => {
     if (!pids.length) return;
     const units = [...new Set(portsData.filter((p) => pids.includes(p.pid)).map((p) => p.identity.unit).filter(Boolean))];
     const services = units.length ? `\nSe detendrán los servicios completos: ${units.join(', ')}.` : '';
-    if (!(await confirmDialog('Detener proyecto', `Se cerrarán ${pids.length} proceso(s) del proyecto.\nPIDs: ${pids.join(', ')}${services}`, 'Detener'))) return;
+    const again = units.length ? '\nCon «Apagar ahora», los servicios que se prenden solos vuelven cuando se reinicie el servidor.' : '';
+    const choice = await confirmDialog('Detener proyecto', `Se cerrarán ${pids.length} proceso(s) del proyecto.\nPIDs: ${pids.join(', ')}${services}${again}`,
+      units.length ? 'Apagar ahora' : 'Detener', units.length ? 'Apagar y que no vuelva' : '');
+    if (!choice) return;
     btn.disabled = true;
     try {
-      const { closed, failed } = await api('/api/ports/close', { method: 'POST', body: { pids } });
+      const { closed, failed, undo } = await api('/api/ports/close', { method: 'POST', body: { pids, disable: choice === 'alt' } });
       if (failed.length) {
         const detail = failed.map(({ pid, error }) => `PID ${pid}: ${error}`).join('\n');
         const message = closed.length ? `Se cerraron ${closed.length} de ${pids.length} procesos` : 'No se pudo cerrar el proyecto';
         toast(message, closed.length ? 'warn' : 'error', detail);
       } else {
-        toast('Proyecto detenido. Puertos liberados.', 'ok');
+        if (undo.length) offToast('Proyecto', undo);
+        else toast('Proyecto detenido. Puertos liberados.', 'ok');
       }
     } catch (err) {
       errToast(err);
@@ -734,7 +738,10 @@ async function openKillModal(pid) {
   $('#kill-plan-body').innerHTML = 'Cargando…';
   $('#kill-modal').classList.remove('hidden');
   const confirm = $('#kill-confirm');
+  const disable = $('#kill-disable');
   confirm.disabled = true;
+  disable.disabled = true;
+  disable.classList.add('hidden');
   $('#kill-title').textContent = 'Cerrar proceso';
   $('#kill-confirm-label').textContent = 'Cerrar proceso';
   try {
@@ -743,7 +750,8 @@ async function openKillModal(pid) {
     const service = plan.identity.unit;
     const label = service ? 'Detener servicio' : 'Cerrar proceso';
     $('#kill-title').textContent = label;
-    $('#kill-confirm-label').textContent = label;
+    $('#kill-confirm-label').textContent = plan.autostart ? 'Apagar ahora' : label;
+    disable.classList.toggle('hidden', !plan.autostart);
     const tree = plan.tree.map((t, i) =>
       `<div class="kill-tree-row">${icon(i === 0 ? 'chevron-right' : 'corner-down-right')} <code>${t.pid}</code> ${esc(t.name)} <span class="cmd-cell">${esc(t.cmd.slice(0, 80))}</span></div>`
     ).join('');
@@ -752,12 +760,15 @@ async function openKillModal(pid) {
       ${plan.portsFreed.length ? `<p>Se liberarán los puertos: <strong>${plan.portsFreed.join(', ')}</strong></p>` : ''}
       ${plan.cwd ? `<p class="cmd-cell">Ruta: ${esc(plan.cwd)}</p>` : ''}
       ${plan.warnings.map((w) => `<p class="warning-line">${icon('triangle-alert')} ${esc(w)}</p>`).join('')}
+      ${plan.autostart ? `<p>Este servicio se prende solo cada vez que se reinicia el servidor. Con <strong>Apagar ahora</strong> vuelve en el próximo reinicio.</p>` : ''}
+      ${plan.autostart?.wokenBy.length ? `<p class="warning-line">${icon('triangle-alert')} También lo puede prender ${esc(plan.autostart.wokenBy.join(', '))}.</p>` : ''}
       ${service ? '' : `<details><summary>Procesos que se cerrarán (${plan.tree.length})</summary>${tree}</details>`}`;
     refreshIcons();
     if (plan.blocked) {
       $('#kill-error').textContent = `Bloqueado: ${plan.blocked}`;
     } else {
       confirm.disabled = false;
+      disable.disabled = false;
     }
   } catch (err) {
     if (ticket !== killTicket) return;
@@ -768,22 +779,26 @@ async function openKillModal(pid) {
 
 $('#kill-cancel').addEventListener('click', () => $('#kill-modal').classList.add('hidden'));
 
-$('#kill-confirm').addEventListener('click', async () => {
+async function confirmKill(disable) {
   if (!killPid) return;
   const ticket = killTicket;
-  $('#kill-confirm').disabled = true;
+  $('#kill-confirm').disabled = $('#kill-disable').disabled = true;
   try {
-    const res = await api(`/api/ports/${killPid}/kill`, { method: 'POST' });
+    const res = await api(`/api/ports/${killPid}/kill`, { method: 'POST', body: { disable } });
     if (ticket === killTicket) $('#kill-modal').classList.add('hidden');
-    toast(res.stoppedUnits.length ? 'Servicio detenido. Puertos liberados.' : 'Proceso cerrado. Puertos liberados.', 'ok');
+    if (res.undo.length) offToast('Servicio', res.undo);
+    else toast(res.stoppedUnits.length ? 'Servicio detenido. Puertos liberados.' : 'Proceso cerrado. Puertos liberados.', 'ok');
   } catch (err) {
     if (ticket === killTicket) $('#kill-error').textContent = err.message;
     else errToast(err);
   } finally {
-    if (ticket === killTicket) $('#kill-confirm').disabled = false;
+    if (ticket === killTicket) $('#kill-confirm').disabled = $('#kill-disable').disabled = false;
     await loadPorts();
   }
-});
+}
+const offToast = (what, undo) => toast(`${what} apagado. Ya no se prende solo. Para volver a prenderlo: ${undo.join(' && ')}`, 'ok', '', 15000);
+$('#kill-confirm').addEventListener('click', () => confirmKill(false));
+$('#kill-disable').addEventListener('click', () => confirmKill(true));
 
 // ---------- Detail modal ----------
 
@@ -1445,7 +1460,8 @@ function updateDomainBulkbar() {
 }
 
 let pendingConfirm = null;
-async function confirmDialog(title, body, okLabel = 'Eliminar') {
+/** Devuelve true, false o, si se ofrece una segunda acción, 'alt'. */
+async function confirmDialog(title, body, okLabel = 'Eliminar', altLabel = '') {
   if (pendingConfirm) await pendingConfirm(false);
   await customElements.whenDefined('wa-dialog');
   const dialog = $('#confirm-modal');
@@ -1456,6 +1472,8 @@ async function confirmDialog(title, body, okLabel = 'Eliminar') {
     $('#confirm-title').textContent = title;
     $('#confirm-body').textContent = body;
     $('#confirm-ok').textContent = okLabel;
+    $('#confirm-alt').textContent = altLabel;
+    $('#confirm-alt').classList.toggle('hidden', !altLabel);
     dialog.label = title;
     const done = value => {
       if (settled) return closeFlight;
@@ -1464,7 +1482,7 @@ async function confirmDialog(title, body, okLabel = 'Eliminar') {
         const finish = () => {
           dialog.classList.add('hidden');
           dialog.removeEventListener('wa-hide', cancel);
-          $('#confirm-ok').onclick = $('#confirm-cancel').onclick = null;
+          $('#confirm-ok').onclick = $('#confirm-alt').onclick = $('#confirm-cancel').onclick = null;
           if (pendingConfirm === done) pendingConfirm = null;
           if (trigger?.isConnected) trigger.focus({preventScroll:true});
           resolve(value); finished();
@@ -1480,6 +1498,7 @@ async function confirmDialog(title, body, okLabel = 'Eliminar') {
     pendingConfirm = done;
     dialog.addEventListener('wa-hide', cancel);
     $('#confirm-ok').onclick = () => done(true);
+    $('#confirm-alt').onclick = () => done('alt');
     $('#confirm-cancel').onclick = () => done(false);
     dialog.classList.remove('hidden');
     dialog.open = true;

@@ -39,7 +39,7 @@
   <link rel="axon-feature" data-axon-style="/session-power.css?v=543148f9091a">
   <link rel="axon-feature" data-axon-style="/platform.css?v=ab6f566af809">
   <link rel="axon-feature" data-axon-style="/vendor/webawesome/styles/themes/default.css?v=e19fff39b8c9">
-  <link rel="stylesheet" href="/design-system.css?v=0fdf6becc2bb">
+  <link rel="stylesheet" href="/design-system.css?v=4c6a9d473b1c">
   <link rel="stylesheet" href="/shell.css?v=a127101e0c54">
   <link rel="stylesheet" href="/login.css?v=c79029c05685">
   <link rel="stylesheet" href="/onboarding.css?v=d40f16adf996">
@@ -444,6 +444,7 @@
       <div class="modal-actions">
         <button type="button" id="kill-cancel" class="btn-secondary">Cancelar</button>
         <button type="button" id="kill-confirm" class="btn-danger"><i data-lucide="power" class="lucide-icon"></i> <span id="kill-confirm-label">Cerrar proceso</span></button>
+        <button type="button" id="kill-disable" class="btn-danger hidden"><i data-lucide="power-off" class="lucide-icon"></i> Apagar y que no vuelva</button>
       </div>
     </div>
   </div>
@@ -670,6 +671,7 @@
     <div slot="footer" class="confirmation-actions">
       <wa-button id="confirm-cancel" appearance="outlined">Cancelar</wa-button>
       <wa-button id="confirm-ok" variant="danger">Eliminar</wa-button>
+      <wa-button id="confirm-alt" variant="danger" class="hidden"></wa-button>
     </div>
   </wa-dialog>
 
@@ -785,7 +787,7 @@
   <script type="text/axon-feature" data-src="/terminal-tools.js?v=21912e968cd5"></script>
   <link rel="stylesheet" href="/software.css?v=c2e4c5707cac">
   <script defer src="/context-menu.js?v=73f8c703ea03"></script>
-  <script defer src="/app.js?v=8547edc5d05a"></script>
+  <script defer src="/app.js?v=63a174d474db"></script>
   <script defer src="/terminal.js?v=c9443b63ba00"></script>
   <script defer src="/software.js?v=25987ed3df7e"></script>
   <script defer src="/onboarding.js?v=c6504c344025"></script>
@@ -824,7 +826,7 @@
   <script type="text/axon-feature" data-src="/feat-ia.js?v=88eb6489b5a4"></script>
   <script type="text/axon-feature" data-src="/library-store.js?v=d52501ba6a2b"></script>
   <script type="text/axon-feature" data-src="/library-grid.js?v=04c896b93b97"></script>
-  <script type="text/axon-feature" data-src="/feat-library.js?v=567d7a7f12e9"></script>
+  <script type="text/axon-feature" data-src="/feat-library.js?v=83484f0bea5e"></script>
   <script type="text/axon-feature" data-src="/feat-explorer.js?v=e197370f5c44"></script>
   <script type="text/axon-feature" data-src="/dashboard.js?v=4848b2222e72"></script>
   <link rel="axon-feature" data-axon-style="/disks.css?v=d0410cfe84a2">
@@ -834,7 +836,7 @@
   <script type="text/axon-feature" data-src="/app-migrations.js?v=a94407ad7cb4"></script>
   <script type="text/axon-feature" data-src="/app-store.js?v=bc239561ee4f"></script>
   <script type="text/axon-feature" data-src="/connections.js?v=e19949c25db8"></script>
-  <script type="text/axon-feature" data-src="/temporales.js?v=1cbad44711cc"></script>
+  <script type="text/axon-feature" data-src="/temporales.js?v=71c60988e39a"></script>
   <script type="text/axon-feature" data-src="/usb.js?v=2b9d0489b635"></script>
   <script type="text/axon-feature" data-src="/session-fans.js?v=ecba07e0b829"></script>
   <script type="text/axon-feature" data-src="/session-power.js?v=cf0b070d8148"></script>
