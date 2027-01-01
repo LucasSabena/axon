@@ -16,6 +16,8 @@ import time
 SOCKET = '/run/axon-fans/control.sock'
 CPU_LIMIT, GPU_LIMIT = 85, 80
 CPU_RESUME, GPU_RESUME = 75, 70
+GPU_MIN = 5  # con 20% el ventilador de la GPU no baja de 3800 RPM; con 5% llega a su piso (3200)
+CPU_HOT_SECONDS = 4  # el turbo salta a 85-95 °C por un instante aun en reposo
 
 class FanController:
     def __init__(self, root='/sys', clock=time.monotonic):
@@ -23,6 +25,7 @@ class FanController:
         self.desired = {'mode': 'auto', 'cpu': 100, 'gpu': 100}
         self.until = 0
         self.override = ''
+        self.hot_since = None
         self.reason = ''
         self.revision = 0
         self.hwmon = None
@@ -31,7 +34,7 @@ class FanController:
         if self.read('class/dmi/id/bios_version') != 'V1.14':
             raise RuntimeError('Este BIOS todavía no fue validado; requiere comprobar el protocolo antes de habilitar control.')
         for p in (self.root / 'class/hwmon').glob('hwmon*'):
-            if (p / 'name').read_text().strip() == 'acer' and all((p / n).exists() for n in ('pwm1', 'pwm2', 'pwm1_enable', 'pwm2_enable', 'fan1_input', 'fan2_input', 'temp1_input', 'temp3_input')):
+            if (p / 'name').read_text().strip() == 'acer' and all((p / n).exists() for n in ('pwm1', 'pwm2', 'pwm1_enable', 'pwm2_enable', 'fan1_input', 'fan2_input', 'temp1_input', 'temp2_input')):
                 self.hwmon = p
                 break
         if not self.hwmon:
@@ -43,8 +46,17 @@ class FanController:
     def value(self, p):
         return int((self.hwmon / p).read_text().strip())
 
+    def gpu_temperature(self):
+        # acer_wmi: temp1 = CPU, temp2 = GPU, temp3 = sensor externo, que en
+        # este equipo queda cerca de 80-90 °C aun en reposo y no sirve de guía.
+        gpu = self.value('temp2_input') / 1000
+        power = self.root / 'bus/pci/devices/0000:01:00.0/power_state'
+        if gpu == 0 and power.exists() and power.read_text().strip() != 'D0':
+            return 5.0  # la GPU duerme (RTD3) y no informa temperatura
+        return gpu
+
     def temperatures(self):
-        cpu, gpu = self.value('temp1_input') / 1000, self.value('temp3_input') / 1000
+        cpu, gpu = self.value('temp1_input') / 1000, self.gpu_temperature()
         # A frozen or impossible sensor must never allow a low manual speed.
         if not 5 <= cpu <= 120 or not 5 <= gpu <= 120:
             raise RuntimeError('Temperaturas inválidas')
@@ -93,7 +105,7 @@ class FanController:
         cpu, gpu = request.get('cpu', 100), request.get('gpu', 100)
         minutes = request.get('minutes', 15)
         if mode == 'manual':
-            if any(type(v) is not int or not 20 <= v <= 100 for v in (cpu, gpu)):
+            if any(type(v) is not int or not low <= v <= 100 for v, low in ((cpu, 20), (gpu, GPU_MIN))):
                 raise ValueError('La potencia manual debe estar entre 20 y 100%.')
             if type(minutes) is not int or minutes not in (15, 30, 60):
                 raise ValueError('Elegí 15, 30 o 60 minutos de control manual.')
@@ -120,7 +132,12 @@ class FanController:
         if mode == 'manual':
             try:
                 cpu, gpu = self.temperatures()
-                if cpu >= CPU_LIMIT or gpu >= GPU_LIMIT:
+                if cpu < CPU_LIMIT:
+                    self.hot_since = None
+                elif self.hot_since is None:
+                    self.hot_since = self.clock()
+                sustained = self.hot_since is not None and self.clock() - self.hot_since >= CPU_HOT_SECONDS
+                if sustained or gpu >= GPU_LIMIT:
                     override = 'Temperatura alta: ventiladores al máximo.'
                 elif override and cpu < CPU_RESUME and gpu < GPU_RESUME:
                     override = ''
@@ -152,7 +169,7 @@ class FanController:
                 'cpu': self.desired['cpu'], 'gpu': self.desired['gpu'],
                 'cpuRpm': optional('fan1_input'), 'gpuRpm': optional('fan2_input'),
                 'cpuTemp': (optional('temp1_input') or 0) / 1000 or None,
-                'gpuTemp': (optional('temp3_input') or 0) / 1000 or None,
+                'gpuTemp': (optional('temp2_input') or 0) / 1000 or None,
                 'remainingSeconds': max(0, int(self.until - self.clock())) if self.until else None,
                 'override': self.override, 'reason': self.reason,
                 'limits': {'minPercent': 20, 'cpuMaxTemp': CPU_LIMIT, 'gpuMaxTemp': GPU_LIMIT}}

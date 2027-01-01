@@ -56,3 +56,14 @@ Rollback del panel: imagen `axon:rollback-sessions-fans-20261011`, contenedor de
 - [Manual oficial Acer PT315-53](https://global-download.acer.com/GDFiles/Document/User%20Manual%20W11/User%20Manual%20W11_Acer_1.0_A_A.pdf?BC=ACER&LC=en&OS=ALL&SC=PA_6&Step3=PREDATOR+PT315-53&acerid=637708104499651600).
 - [Linuwu-Sense, implementación comunitaria WMI](https://github.com/0x7375646F/Linuwu-Sense). Se comparó el protocolo; no se instaló este reemplazo del controlador.
 - [Gestión de sesiones de GitHub](https://docs.github.com/en/enterprise-cloud%40latest/authentication/keeping-your-account-and-data-secure/viewing-and-managing-your-sessions), referencia funcional para identificar sesión actual, actividad y cierre individual.
+
+## Ventiladores en reposo (30 de diciembre de 2026)
+
+Los ventiladores quedaban al máximo con el equipo quieto. `guardia-temperatura.service` (host, `/usr/local/sbin/guardia-temperatura.py`) pedía el máximo ante una sola lectura ≥80 °C, y el turbo salta a 80–95 °C por un segundo aun en reposo. Además `fans-host.py` leía `temp3` como GPU: es un sensor externo clavado en 77–90 °C; la GPU es `temp2` (coincide con `nvidia-smi`).
+
+- Guardia: usa la mediana de 30 s de la CPU. Reposo (<62 °C un minuto) → mínimo; ≥70 °C → automático del BIOS; ≥80 °C sostenido o ≥92 °C durante 5 s → máximo; vuelve a bajar tras un minuto fresco. Nunca toca un modo elegido en AXON distinto de Automático.
+- Mínimo: CPU 20 %, GPU 5 % (unas 2100 y 3200 RPM; es el piso del equipo). AXON lo muestra como modo manual, renovado por la guardia.
+- `fans-host.py`: en manual, la CPU debe estar ≥85 °C durante 4 s para forzar el máximo; la GPU y la falta de lectura siguen siendo inmediatas.
+- Respaldo de los archivos anteriores: `/var/backups/ventiladores-20261230/`.
+- BIOS trabada: tras un pico, el firmware se queda en ~3450 RPM y no baja ni en automático ni con PWM manual (el PWM solo puede subir por encima de ese nivel). Se comprobó que unos 4 s de carga de CPU estando en manual lo hacen recalcular. La guardia lo hace sola si en silencio la CPU sigue a más de 2700 RPM, como mucho una vez cada 5 minutos. Resultado en reposo: ~2100/3200 RPM (antes 3800/6250), CPU 55 °C y GPU 47 °C.
+- Primero se frena la CPU, los ventiladores son el último recurso. De 22 a 9 el tope es 55 % (45 % si la mediana llega a 69 °C). De día, solo con carga menor a 5 (tareas de fondo como `restic`), 55 % durante 15 minutos; con trabajo pesado de día la CPU va a pleno y los ventiladores suben. Para salir del mínimo hacen falta 75 °C sostenidos. Medido: `restic` 80 → 59 °C con el tope en 55 %; de noche, 8 núcleos al 100 % durante 60 s se estabilizan en 69 °C a 2100/3200 RPM. Horario y umbrales: constantes al principio de la guardia (`NOCHE`, `MESURA`, `AFLOJAR`).
